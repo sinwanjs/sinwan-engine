@@ -1,0 +1,47 @@
+# sinwan-engine — types
+
+> Source: src/types.ts · Import: sinwan-engine (types) · Types: dist/types.d.ts
+
+## Purpose
+
+The shared types: lifecycle states, the event system (handlers, metadata, emit options, the built-in event payloads), SSE, uploads, error payloads, plugins, and `Request`.
+
+## API
+
+- **Lifecycle** — `LifecycleState` (string enum, a value: `IDLE = "idle"`, `INIT = "init"`, `READY = "ready"`, `SHUTDOWN = "shutdown"`, `DESTROYED = "destroyed"`), `LifecycleStateName` (its values as strings), `LifecycleEvent` (`"init" | "ready" | "shutdown" | "destroy"`).
+- **Events** —
+  - `EventHandler<P>` = `(ctx: AnyContext, payload?: P, meta?: EventMeta) => unknown` (return `"STOP"` to halt an `emitAsync`/`emitSync`);
+  - `AnyContext` (= `BaseContext`), `EventMap`, `EventSource` (`"runtime" | "context" | "app" | …`), `EventMeta` (`{ name, event, timestamp, sequence, requestId?, source? }`), `EmitOptions` (`{ source?, requestId?, timestamp?, forceDelivery? }`), `EmitResult` (`"CONTINUE" | "STOP"`), `ListenerOptions` (`{ signal? }`), `EventTraceEntry`, `EventTraceOptions` (`{ enabled? = true, maxEntries? = 100, includePayload? = false }`).
+  - `InternalEventPayloads` — the built-in events and their payloads: `request:start` `{ method, url }`, `request:end` `{ durationMs }`, `request:error` `{ error }`, `response:set` `{ kind, statusCode, contentType }`, `header:set`, `cookie:set`, `body:parsed`, `body:parse:error`, `file:saved` `{ field, dest, size, name, type }`, `context:stop`, `context:dispose`, `ws:open|message|close|error|drain|ping|pong`, `tcp:open|data|close|drain|error|connectError|end|timeout`, `udp:open|close|data|drain|error`, `grpc:call|finish|error` (`GRPCCallPayload`). `InternalEventHandler<P>`, `InternalEventMap` type the listeners of `bus.on("request:end", …)`.
+- **HTTP** — `SSEOptions` (`{ status?, retry?, timeout? }`), `SSEController` (`send(data, event?, id?, retry?)`, `comment(text)`, `close()`), `SaveFileOptions` (`{ maxSize?, allowedTypes? }`), `ResponseKind`, `Request` (Bun's `BunRequest`).
+- **Errors** — `ErrorPayload` (`{ message, statusCode?, stack? }`).
+- **gRPC** — `GRPCCallPayload` (`{ name, package?, service, method, path, kind, request?, metadata, peer?, data }`).
+- **Plugins** — `Plugin` (`{ readonly name; install(runtime: Runtime): void }`).
+
+## How it works
+
+Types only, except the `LifecycleState` enum.
+
+## Examples
+
+```ts
+// any environment (Bun): typed built-in events
+import { Sinwan, type InternalEventPayloads } from "sinwan-engine";
+
+const app = await Sinwan.create();
+const statuses: InternalEventPayloads["response:set"]["statusCode"][] = [];
+app.bus.on("response:set", (_ctx, payload) => { statuses.push(payload.statusCode); });
+app.get("/", (ctx) => ctx.json({ ok: true }, 201));
+await app.request("/");
+console.log(statuses); // [ 201 ]
+```
+
+## Pitfalls
+
+- Payload types are what the engine emits; your own events are untyped (`EventHandler`).
+- Before 4.0.0: `LifecycleState` was a type-only export and `file:saved` was missing from `InternalEventPayloads`.
+
+## Related
+
+- llms.event-bus.txt — emitting and listening
+- llms.lifecycle-manager.txt — the phases

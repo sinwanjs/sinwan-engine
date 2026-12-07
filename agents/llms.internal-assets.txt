@@ -1,0 +1,64 @@
+# sinwan-engine — internal-assets
+
+> Source: src/internal-assets.ts · Import: sinwan-engine (`InternalAssets`, `InternalAssetsOptions`, `AssetHandler`, `AssetEntry`) · Types: dist/internal-assets.d.ts
+
+## Purpose
+
+A gate in front of the router for well-known files browsers and crawlers ask for (`/favicon.ico`, `/robots.txt`, `/.well-known/security.txt`, `/sitemap.xml`, `/manifest.json`): they are answered at once, without running middleware or logging a 404. Also blocks paths with a bare 404.
+
+## API
+
+- Default assets are served only when `internalAssets` is passed to `Sinwan.create(...)` (even `{}`); without it, the gate only answers what you add with `app.internalAssets.register/addBlockPattern`.
+- `InternalAssetsOptions`:
+  - `enabled? = true` (`false`: no default assets);
+  - `favicon? = true` (`true`: `204` empty; a `Uint8Array`: served as `image/x-icon`; `false`: off);
+  - `robots? = true` (`"User-agent: *\nAllow: /\n"` or your string), `sitemap? = false`, `manifest? = false` (strings replace the defaults);
+  - `securityTxt?: string | false` (default `false`; your RFC 9116 text with `Contact:` and `Expires:`);
+  - `custom?: AssetEntry[]` (`{ path, handler: AssetHandler }`, `AssetHandler` = `(ctx: HttpContext) => void`);
+  - `blockPatterns?: string[]` — answered `404` with an empty body; `passthrough?: string[]` — exempt from assets and block patterns, then routed normally. An entry is an exact path (`"/admin"`) or a prefix ending in `*` (`"/admin/*"`).
+- `app.internalAssets` (`InternalAssets`): `register(path, handler)`, `unregister(path)`, `addPassthrough(path)`, `addBlockPattern(pattern)`, `has(path)`, `handle(ctx)` (`"handled" | "passthrough" | "continue"`, called by the runtime).
+
+## How it works
+
+The runtime calls `handle(ctx)` before WebSocket and HTTP routing, on the exact pathname: passthrough first (routing continues), then the asset table, then block patterns (`404`, empty body). Assets respond with `ctx.setRawResponse` (no `response:set` event). With nothing registered, `handle` returns at once.
+
+## Examples
+
+```ts
+// any environment (Bun): block a folder but let one sub-path through to its route
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create({ internalAssets: { blockPatterns: ["/.well-known/*", "/admin"], passthrough: ["/.well-known/acme/*"] } });
+app.get("/.well-known/acme/:token", (ctx) => ctx.text(`token ${ctx.params.token}`));
+app.get("/administrator", (ctx) => ctx.text("page"));
+const status = async (path: string) => (await app.request(path)).status;
+console.log(await status("/.well-known/acme/abc"), await status("/.well-known/other"), await status("/admin"), await status("/administrator")); // 200 404 404 200
+const plain = await Sinwan.create(); // no option: no defaults, but register() works
+plain.internalAssets.register("/hello.txt", (ctx) => ctx.text("asset"));
+console.log(await (await plain.request("/hello.txt")).text(), (await plain.request("/robots.txt")).status); // asset 404
+```
+
+```ts
+// any environment (Bun): robots and a custom asset, answered before middleware
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create({
+  internalAssets: { robots: "User-agent: *\nDisallow: /admin\n", custom: [{ path: "/version.txt", handler: (ctx) => ctx.text("4.0.0") }] },
+});
+let middlewareRuns = 0;
+app.use(() => { middlewareRuns++; });
+app.get("/", (ctx) => ctx.text("home"));
+const robots = await app.request("/robots.txt");
+console.log(robots.status, JSON.stringify(await robots.text())); // 200 "User-agent: *\nDisallow: /admin\n"
+console.log((await app.request("/version.txt")).status, (await app.request("/favicon.ico")).status, middlewareRuns); // 200 204 0
+```
+
+## Pitfalls
+
+- `"/admin"` blocks only `/admin`; write `"/admin/*"` for everything below it (and list both for the folder and its contents).
+- Before 4.0.0: `passthrough` paths answered `500 "No response was produced."`; a pattern without `*` matched as a prefix minus its last character (`"/admin"` blocked `/administrator`); `app.internalAssets.register()` did nothing without the option; `securityTxt` defaulted to a placeholder `security@example.com` contact.
+
+## Related
+
+- llms.runtime.txt — where the gate runs
+- context/llms.http-context.txt — `setRawResponse`

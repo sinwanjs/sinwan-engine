@@ -206,11 +206,10 @@ describe("LifecycleManager", () => {
       expect(lm.can(LifecycleState.READY)).toBe(true);
     });
 
-    test("INIT cannot transition to SHUTDOWN via can()", async () => {
+    test("INIT can transition to SHUTDOWN, like shutdown() allows", async () => {
       const lm = new LifecycleManager();
       await lm.init({ options: {} });
-      // can() only allows INIT->READY, even though shutdown() accepts INIT
-      expect(lm.can(LifecycleState.SHUTDOWN)).toBe(false);
+      expect(lm.can(LifecycleState.SHUTDOWN)).toBe(true);
     });
 
     test("INIT cannot transition to INIT", async () => {

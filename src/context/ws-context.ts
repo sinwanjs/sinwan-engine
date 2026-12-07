@@ -9,7 +9,12 @@ import type { Server, ServerWebSocket } from "bun";
 import { BaseContext, type ContextOptions } from "./base-context";
 
 export interface WSSData {
+  /** The request path of the upgrade (`/rooms/7`). */
   path: string;
+  /** The route pattern that matched (`/rooms/:id`). */
+  route: string;
+  /** Decoded route params (`{ id: "7" }`). */
+  params: Record<string, string>;
   data: unknown;
   /** Snapshot of the Context state from the upgrade request. */
   state?: Record<string, unknown>;
@@ -63,8 +68,13 @@ export class WsContext extends BaseContext {
     return this.getWebSocket().data.data as T;
   }
 
+  /** Decoded route params of this socket's upgrade (`/rooms/:id` → `{ id }`). */
+  get params(): Record<string, string> {
+    return this.getWebSocket().data.params;
+  }
+
   /**
-   * Get the path of this WebSocket.
+   * Get the request path of this WebSocket.
    */
   get path(): string {
     return this.getWebSocket().data.path;

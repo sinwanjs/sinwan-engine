@@ -88,7 +88,17 @@ export class EventBus {
 
     // Initialize dispatch cache
     this.dispatchCache = new Map();
+
+    // Node removes `once` listeners (and our signal-aborted ones) without
+    // going through off(): keep the hasListeners cache in step with it.
+    this.emitter.on("removeListener", this.onEmitterRemove);
   }
+
+  /** Invalidates the hasListeners cache when the emitter drops a listener. */
+  private readonly onEmitterRemove = (event: string | symbol): void => {
+    if (event === "removeListener") return;
+    this.invalidateHasListenersFor(event);
+  };
 
   // ─── Listener Management (Node-style) ────────────────────
 
@@ -251,13 +261,22 @@ export class EventBus {
       this.invalidateHasListenersFor(event);
     } else {
       this.emitter.removeAllListeners();
+      // removeAllListeners() also dropped the cache hook: put it back.
+      this.emitter.on("removeListener", this.onEmitterRemove);
       this.invalidateCaches();
     }
     return this;
   }
 
   eventNames(): Array<string | symbol> {
-    return this.emitter.eventNames();
+    // Hide the internal cache hook unless an app listener uses that name too.
+    return this.emitter
+      .eventNames()
+      .filter(
+        (name) =>
+          name !== "removeListener" ||
+          this.emitter.listenerCount("removeListener") > 1,
+      );
   }
 
   listenerCount(event: string | symbol): number {

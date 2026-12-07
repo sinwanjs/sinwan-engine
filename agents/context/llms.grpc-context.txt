@@ -1,0 +1,42 @@
+# sinwan-engine — context/grpc-context
+
+> Source: src/context/grpc-context.ts · Import: sinwan-engine (`GrpcContext`, `GRPCData`) · Types: dist/context/grpc-context.d.ts
+
+## Purpose
+
+`ctx` in gRPC method handlers and `grpc:call` listeners (with sinwan-grpc): the call's service, method, request, metadata and kind, plus `json(body, status)` so a listener (auth, rate limit) can reject the call before the handler runs.
+
+## API
+
+- `grpc?: GRPCData` — `{ name, package?, service, method, path, kind: "unary" | "serverStream" | "clientStream" | "bidi", request?, call, metadata, data }`.
+- `json(body, status?)` — commit a rejection; the gRPC server turns `body`/`statusCode` into a gRPC error. A second call throws.
+- `statusCode` (200), `body` (`null`), `setGRPC(data)`, `reset` — set by the provider.
+
+## How it works
+
+sinwan-grpc acquires a pooled `GrpcContext` per call (`runtime.acquireGrpcContext()`), emits `grpc:call`, and runs your method unless the context has responded or stopped.
+
+## Examples
+
+```ts
+// any environment (Bun): a grpc:call listener rejecting a call (the provider is faked here)
+import { EventBus, ErrorHandler, GrpcContext } from "sinwan-engine";
+
+const bus = new EventBus();
+bus.on("grpc:call", (ctx, call) => {
+  if (ctx instanceof GrpcContext && call.method === "DeleteAll") ctx.json({ error: "forbidden" }, 403);
+});
+const ctx = new GrpcContext({ bus, errorHandler: new ErrorHandler() });
+const call = { name: "todos", service: "Todos", method: "DeleteAll", path: "/todos.Todos/DeleteAll", kind: "unary" as const, metadata: {}, data: null };
+ctx.setGRPC({ ...call, call: null });
+await bus.emitAsync("grpc:call", ctx, call);
+console.log(ctx.hasResponded(), ctx.statusCode, JSON.stringify(ctx.body)); // true 403 {"error":"forbidden"}
+```
+
+## Pitfalls
+
+- Without sinwan-grpc nothing creates gRPC contexts.
+
+## Related
+
+- context/helpers/llms.grpc-provider.txt — the provider contract

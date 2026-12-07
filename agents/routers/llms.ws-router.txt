@@ -1,0 +1,78 @@
+# sinwan-engine — routers/ws-router
+
+> Source: src/routers/ws-router.ts · Import: sinwan-engine (`WSRouter`, `WSRouteConfig`, `WSOptions`, `Compressor`, `WSUpgradeHandler`, `WSHook`, `WSMessageHook`, `WSCloseHook`, `WSErrorHook`, `WSPingPongHook`) · Types: dist/routers/ws-router.d.ts
+
+## Purpose
+
+WebSocket routes on the HTTP server: `app.ws(path, { upgrade, open, message, close, … })`. The upgrade hook sees the HTTP request (auth, attach data) and can refuse it; each socket event runs a hook with a `WsContext` and emits a `ws:*` bus event.
+
+## API
+
+- `app.ws(path, config: WSRouteConfig)` — `path` is a pattern like HTTP routes: `/chat`, `/rooms/:id`, `/live/*` (params decoded, read with `ctx.params` in `upgrade` and `ws.params` in hooks); the same pattern twice throws `Duplicate WebSocket route`. `config`:
+  - `upgrade?: WSUpgradeHandler` (`(ctx: HttpContext) => void | Promise<void>`): store per-connection data with `ctx.set("ws:data", value)`; respond (`ctx.unauthorized()`) to refuse;
+  - `open?`, `drain?`: `WSHook` (`(ws: WsContext) => …`); `message?`: `WSMessageHook` (`(ws, message: string | Buffer…) => …`); `close?`: `WSCloseHook` (`(ws, code, reason)`); `error?`: `WSErrorHook` (`(ws, error)`); `ping?`/`pong?`: `WSPingPongHook` (`(ws, data: Buffer)`);
+  - `allowedStateKeys? = ["userId", "role", "sessionId"]` — upgrade-request state keys copied into every hook's context.
+- `SinwanOptions.websocket: WSOptions` — Bun server options: `perMessageDeflate` (`boolean | { compress?, decompress? }`, `Compressor` = Bun's compressor names), `idleTimeout` (s), `maxPayloadLength`, `backpressureLimit`, `closeOnBackpressureLimit`, `sendPings`, `publishToSelf`.
+- `WSRouter` (internal to the app): `ws`, `setOptions`, `hasRoutes`, `buildWebSocketHandlers(runtime)`, `tryUpgrade(ctx, server)`.
+
+## How it works
+
+Before HTTP routing, the runtime asks the WS router: when the request path matches a WS pattern (an internal `HTTPRouter`: static segments before params before `*`) and a server exists, the upgrade hook runs, then `server.upgrade(req, { data: { path, route, params, data, state } })`. A failed upgrade answers `500`. Each later socket event looks the route up by `ws.data.route`, takes a pooled `WsContext`, emits the bus event (a listener can `ctx.stop()` to skip the hook), runs the hook, and releases the context. Hook errors are logged as `[sinwan:ws] Unhandled hook error`.
+
+## Examples
+
+```ts
+// any environment (Bun): authenticated chat room with topics
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.ws("/chat", {
+  upgrade(ctx) {
+    const user = ctx.query.get("user");
+    if (!user) return ctx.unauthorized();
+    ctx.set("ws:data", { user });
+  },
+  open(ws) { ws.subscribe("room"); },
+  message(ws, message) { ws.publish("room", `${ws.wsData<{ user: string }>()?.user}: ${message}`); },
+});
+const server = await app.listen(0);
+const refused = await fetch(`http://localhost:${server.port}/chat`, { headers: { upgrade: "websocket", connection: "upgrade", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13" } });
+console.log(refused.status); // 401
+const join = async (user: string) => { const ws = new WebSocket(`ws://localhost:${server.port}/chat?user=${user}`); await new Promise((r) => (ws.onopen = r)); return ws; };
+const ana = await join("ana");
+const bob = await join("bob");
+const heard = new Promise<string>((resolve) => (bob.onmessage = (e) => resolve(String(e.data))));
+await Bun.sleep(20);
+ana.send("hi");
+console.log(await heard); // ana: hi
+ana.close();
+bob.close();
+await app.stop(true);
+```
+
+```ts
+// any environment (Bun): a route param in a WebSocket path
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.ws("/rooms/:id", {
+  open(ws) { ws.subscribe(`room:${ws.params.id}`); ws.send(`joined ${ws.params.id}`); },
+});
+const server = await app.listen(0);
+const socket = new WebSocket(`ws://localhost:${server.port}/rooms/kitchen`);
+console.log(await new Promise((resolve) => (socket.onmessage = (e) => resolve(String(e.data))))); // joined kitchen
+socket.close();
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `app.request()` never upgrades (no server); test WebSockets against `app.listen(0)`.
+- Per-connection state goes in `ws:data` (`ws.wsData()`), not `ctx.set()` (context/llms.ws-context.txt).
+- `publish` does not send to the sender unless `publishToSelf: true`.
+- Before 4.0.0: WS routes matched exact paths only (`/rooms/:id` never upgraded) and registering a path twice replaced the first route silently.
+
+## Related
+
+- context/llms.ws-context.txt — the hook context
+- llms.runtime.txt — where the upgrade check runs

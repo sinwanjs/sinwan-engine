@@ -1,0 +1,49 @@
+# sinwan-engine — error-normalizer
+
+> Source: src/error-normalizer.ts · Import: sinwan-engine (`ErrorNormalizer`, `ErrorNormalizerOptions`, `ErrorHook`) · Types: dist/error-normalizer.d.ts
+
+## Purpose
+
+Turns any thrown value into an `ErrorPayload` (`{ message, statusCode?, stack? }`) with production masking, and calls the app's telemetry hook. The HTTP `ErrorHandler` builds on it; the TCP, UDP and gRPC routers use it directly to log hook errors.
+
+## API
+
+- `new ErrorNormalizer(options?: ErrorNormalizerOptions)` — `{ onError?: ErrorHook, includeStackInDev? = true }`; `ErrorHook` = `(error, ctx?) => void | Promise<void>`.
+- `normalize(error, showMessageInProduction = false): ErrorPayload`:
+  - an `Error`: `message`, `statusCode` when the error has a numeric `statusCode`, `stack` outside production;
+  - a string: the string as the message;
+  - an object with a string `message` (and optional `statusCode`);
+  - anything else: `"Internal Server Error"`.
+  - With `NODE_ENV=production` (read at call time) no stack is kept, and the message becomes `"Internal Server Error"` unless the error has a 4xx `statusCode` (a client error: its message is meant for the client) or `showMessageInProduction` is set. `statusCode` is kept.
+- `report(error, ctx?)` — awaits `onError`; a throwing hook is logged, never rethrown.
+
+## How it works
+
+Pure functions over the value; the only state is the hook and the stack option. Options come from `SinwanOptions.error` (it is shared with `ErrorHandlerOptions`).
+
+## Examples
+
+```ts
+// any environment (Bun): development vs production payloads
+import { ErrorNormalizer } from "sinwan-engine";
+
+const reported: string[] = [];
+const normalizer = new ErrorNormalizer({ includeStackInDev: false, onError: (error) => { reported.push(String(error)); } });
+const notFound = Object.assign(new Error("Todo 7 not found"), { statusCode: 404 });
+process.env.NODE_ENV = "development";
+console.log(JSON.stringify(normalizer.normalize(notFound))); // {"message":"Todo 7 not found","statusCode":404}
+process.env.NODE_ENV = "production";
+console.log(JSON.stringify(normalizer.normalize(notFound))); // {"message":"Todo 7 not found","statusCode":404}
+console.log(normalizer.normalize(new Error("db password wrong")).message); // Internal Server Error
+await normalizer.report("boom");
+console.log(reported); // [ "boom" ]
+```
+
+## Pitfalls
+
+- Put a 4xx `statusCode` only on errors whose message the client may read; anything else (no status, 5xx) is masked in production.
+- Before 4.0.0: production masked 4xx messages too, including the engine's own `413`/`400`/`415` body errors (`404 { "error": "Internal Server Error" }`).
+
+## Related
+
+- llms.error-handler.txt — the HTTP response built from the payload

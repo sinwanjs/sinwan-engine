@@ -1,0 +1,45 @@
+# sinwan-engine — routers/tcp-router
+
+> Source: src/routers/tcp-router.ts · Import: sinwan-engine (`TCPRouter`, `TCPRouteConfig`, `TCPClientConfig`, `TCPListenOptions`, `TCPConnectOptions`, `TCPHook`, `TCPDataHook`, `TCPCloseHook`, `TCPErrorHook`) · Types: dist/routers/tcp-router.d.ts
+
+## Purpose
+
+Raw TCP servers and clients on Bun sockets, with the app's contexts, events and error hook: `app.tcp(name, hooks)` then `app.listenTCP(name, { port })`, or `app.connectTCP(name, options, hooks)` for a client.
+
+## API
+
+- `app.tcp(name, config: TCPRouteConfig)` — `{ open?: TCPHook, data?: TCPDataHook (ctx, data: Buffer), close?: TCPCloseHook (ctx, error?), drain?: TCPHook, error?: TCPErrorHook (ctx, error) }`.
+- `app.listenTCP(name, options: TCPListenOptions)` → `TCPSocketListener` (`.port`, `.stop()`), or `UnixSocketListener` when `options.unix` is set; options `{ hostname? = "localhost", port? = 0, unix?, tls?, data? }`. Needs `Sinwan.create()`; moves the lifecycle to `ready` if it is the first listener.
+- `app.connectTCP(name, options: TCPConnectOptions, config: TCPClientConfig)` → `Promise<Socket>`; `TCPClientConfig` adds `connectError`, `end`, `timeout` hooks.
+- `TCPRouter` (internal to the app): `tcp`, `hasRoutes`, `listen`, `connect`, `stop(closeActive?)`.
+
+## How it works
+
+Each socket event takes a pooled `TcpContext`, emits `tcp:<event>` on the bus (a listener can `ctx.stop()` to skip the hook), runs the hook, then releases the context. Hook errors go to `error.onError` and are logged as `[sinwan:tcp] …`. `app.stop()` stops every listener.
+
+## Examples
+
+```ts
+// any environment (Bun): a TCP server and an engine-managed client
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.tcp("time", { open(tcp) { tcp.end("12:00\n"); } });
+const listener = await app.listenTCP("time", { port: 0 });
+const port = listener.port;
+const received = await new Promise<string>((resolve) => {
+  void app.connectTCP("time-client", { port }, { data(_tcp, data) { resolve(String(data).trim()); } });
+});
+console.log(received); // 12:00
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `listenTCP` binds `localhost` by default; pass `hostname: "0.0.0.0"` to accept remote clients.
+- Client sockets from `connectTCP` are not closed by `app.stop()`; end them yourself.
+- Before 4.0.0: `listenTCP` before `app.listen()` made `listen` fail, and `listenTCP` was typed `TCPSocketListener | UnixSocketListener` (`.port` needed narrowing).
+
+## Related
+
+- context/llms.tcp-context.txt — `write`, `end`, `tcpData`

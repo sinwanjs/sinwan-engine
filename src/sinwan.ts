@@ -41,6 +41,7 @@ import { LifecycleState } from "./types";
 import type { SinwanModule } from "./modules";
 
 export interface SinwanOptions {
+  /** Idle timeout of HTTP connections, in **seconds** (0–255, Bun's limit). Default: Bun's (10). */
   idleTimeout?: number;
   /** Maximum number of contexts to keep in the pool. Default: 1000 */
   maxPoolSize?: number;
@@ -48,7 +49,11 @@ export interface SinwanOptions {
   websocket?: WSOptions;
   /** Error handler options. */
   error?: ErrorHandlerOptions;
-  /** Internal assets handler options (favicon, robots.txt, etc). */
+  /**
+   * Internal assets (favicon, robots.txt, …) answered before routing.
+   * Without this option no default asset is served, but
+   * `app.internalAssets.register()` / `addBlockPattern()` still work.
+   */
   internalAssets?: InternalAssetsOptions;
 }
 
@@ -102,7 +107,7 @@ export class Sinwan {
    * use the {@link Sinwan.create} factory instead.
    *
    * @param options Configuration options for the application.
-   * @param options.idleTimeout Optional idle timeout in milliseconds.
+   * @param options.idleTimeout Optional idle timeout of HTTP connections, in seconds (0–255).
    * @param options.maxPoolSize Maximum context pool size (default: 1000).
    * @param options.error Error handler options. If not provided, default error handling will be used.
    */
@@ -114,14 +119,17 @@ export class Sinwan {
     this.wsRouter = new WSRouter();
     this.tcpRouter = new TCPRouter();
     this.udpRouter = new UDPRouter();
-    this.internalAssets = new InternalAssets(options.internalAssets ?? {});
+    // Without the option: no default assets, but runtime registrations work.
+    this.internalAssets = new InternalAssets(
+      options.internalAssets ?? { enabled: false },
+    );
 
     this.runtime = new Runtime({
       bus: this.bus,
       errorHandler: this.errorHandler,
       globalState: this.sharedState,
       httpRouter: this.httpRouter,
-      internalAssets: options.internalAssets ? this.internalAssets : undefined,
+      internalAssets: this.internalAssets,
       wsRouter: this.wsRouter,
       maxPoolSize: options.maxPoolSize,
     });
@@ -138,9 +146,17 @@ export class Sinwan {
    * app.install(loggerPlugin);
    * app.install(authPlugin, corsPlugin, rateLimitPlugin);
    * app.install({
-   *   name: "hello",
-   *   install(rt) { rt.bus.on("init", () => console.log("Hello!")); }
+   *   name: "request-log",
+   *   install(rt) {
+   *     rt.bus.on("request:start", (_ctx, { method, url }) => console.log(method, url));
+   *   },
    * });
+   * ```
+   *
+   * Plugins get the {@link Runtime} (bus, error handler, routers), not the
+   * lifecycle: use `app.lifecycle.on(...)` for `init`/`ready`/`shutdown`.
+   *
+   * ```ts
    * ```
    *
    * @param plugins One or more Plugin instances.
@@ -261,7 +277,7 @@ export class Sinwan {
    * ```
    *
    * Note: this is distinct from {@link Sinwan.install} (plugins) and
-   * {@link Sinwan.add} (pipeline steps). `use` registers HTTP route
+   * {@link Sinwan.register} (modules). `use` registers HTTP route
    * handlers (`RouteHandler`), the same type accepted by `get`/`post`/etc.
    *
    * @param handlers One or more route handlers to run for every request.
@@ -503,6 +519,19 @@ export class Sinwan {
     this.httpRouter.static(prefix, root);
   }
 
+  /**
+   * Start a TCP server for the route registered with {@link Sinwan.tcp}.
+   * With `unix` it listens on a Unix socket, otherwise on `hostname`
+   * (default `"localhost"`) and `port` (default a free port).
+   */
+  listenTCP<T = unknown>(
+    name: string,
+    options: TCPListenOptions<T> & { unix: string },
+  ): Promise<UnixSocketListener<unknown>>;
+  listenTCP<T = unknown>(
+    name: string,
+    options: TCPListenOptions<T> & { unix?: undefined },
+  ): Promise<TCPSocketListener<unknown>>;
   async listenTCP<T = unknown>(
     name: string,
     options: TCPListenOptions<T>,
@@ -623,6 +652,13 @@ export class Sinwan {
       server: Server<WSData>;
     }) => void,
   ): Promise<Server<WSData>> {
+    this.assertInitialized("listen");
+    if (this.server) {
+      throw new Error(
+        `[Sinwan.listen] Already listening on port ${this.server.port}. ` +
+          `One app serves one HTTP port; create another app for a second port.`,
+      );
+    }
     const hasHttpRoutes = this.httpRouterInstalled;
     this.ensureHttpRouterInstalled();
 
@@ -647,13 +683,16 @@ export class Sinwan {
       );
     }
 
-    // Transition to READY phase (awaiting is critical for deterministic startup)
+    // Transition to READY phase (awaiting is critical for deterministic startup).
+    // Another listener (TCP/UDP/gRPC) may have moved the app to READY already.
     try {
-      await this.lifecycle.ready({
-        port,
-        server: this.server,
-        protocol: this.wsRouter.hasRoutes() && !hasHttpRoutes ? "ws" : "http",
-      });
+      if (this.lifecycle.is(LifecycleState.INIT)) {
+        await this.lifecycle.ready({
+          port,
+          server: this.server,
+          protocol: this.wsRouter.hasRoutes() && !hasHttpRoutes ? "ws" : "http",
+        });
+      }
     } catch (error) {
       // Server started but lifecycle failed - stop server and throw
       this.server.stop(true);

@@ -1,0 +1,65 @@
+# sinwan-engine — context/ws-context
+
+> Source: src/context/ws-context.ts · Import: sinwan-engine (`WsContext`, `WSSData`) · Types: dist/context/ws-context.d.ts
+
+## Purpose
+
+`ws` in WebSocket hooks (`open`, `message`, `close`, …): send, close, subscribe/publish to topics, and read the data attached at upgrade. One `WsContext` is made **per event**, not per connection.
+
+## API
+
+- `ws` (Bun `ServerWebSocket<WSSData>`); `WSSData` = `{ path, route, params, data, state? }` — `path` the request path, `route` the matched pattern, `params` the decoded route params, `data` what the upgrade hook stored with `ctx.set("ws:data", value)`, `state` the upgrade request's state.
+- `wsData<T>()` — that `data` (per connection; mutate it to keep per-connection state).
+- `params` (route params, `/rooms/:id` → `{ id }`), `path`, `remoteAddress`, `readyState`, `subscriptions`.
+- `send(message, compress?)`, `close(code?, reason?)`, `subscribe(topic)`, `unsubscribe(topic)`, `isSubscribed(topic)`, `publish(topic, message, compress?)` (to other subscribers), `cork(callback)`.
+- `publishToTopic(topic, data, compress?)`, `pendingWebSockets` — need `ctx.server`, which WS contexts do not have (throws `Context is not attached to a Server`); use `publish`.
+- `setWS(ws)`, `reset` — internal.
+- Inherited state: the keys of `allowedStateKeys` (default `userId`, `role`, `sessionId`) copied from the upgrade request's `ctx.set(...)`.
+
+## How it works
+
+The WS router takes a pooled context for each hook call, attaches the socket and the allowed state keys, emits the `ws:*` bus event, runs your hook, then disposes and pools the context.
+
+## Examples
+
+See routers/llms.ws-router.txt (a full chat example over a real server).
+
+```ts
+// any environment (Bun): per-connection data lives in wsData(), not in ctx.set()
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+const log: string[] = [];
+app.ws("/counter", {
+  upgrade(ctx) { ctx.set("ws:data", { count: 0 }); },
+  message(ws) {
+    const data = ws.wsData<{ count: number }>()!;
+    data.count += 1;
+    ws.set("lost", true); // gone at the next event
+    ws.send(String(data.count));
+  },
+  close(ws) { log.push(`closed after ${ws.wsData<{ count: number }>()?.count}, lost=${ws.get("lost")}`); },
+});
+const server = await app.listen(0);
+const socket = new WebSocket(`ws://localhost:${server.port}/counter`);
+await new Promise((resolve) => (socket.onopen = resolve));
+const replies: string[] = [];
+const twoReplies = new Promise<void>((resolve) => { socket.onmessage = (e) => { replies.push(String(e.data)); if (replies.length === 2) resolve(); }; });
+socket.send("a");
+socket.send("b");
+await twoReplies;
+socket.close();
+await Bun.sleep(50);
+console.log(replies, log); // [ "1", "2" ] [ "closed after 2, lost=undefined" ]
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `ctx.set()` in one hook is not visible in the next: keep per-connection state in `wsData()`.
+- Upgrade-state keys outside `allowedStateKeys` are dropped silently; pass `allowedStateKeys` in the route config or put the value in `ws:data`.
+- Async hooks of the same socket can overlap (a slow `message` hook still runs when the next message's hook starts).
+
+## Related
+
+- routers/llms.ws-router.txt — routes, upgrade, server options

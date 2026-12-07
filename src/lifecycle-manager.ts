@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { LifecycleState } from "./types";
+import { LifecycleState, type LifecycleStateName } from "./types";
 import type { SinwanOptions } from "./sinwan";
 import type { Server } from "bun";
 
@@ -12,7 +12,11 @@ export interface LifecyclePayloads {
     server?: Server<unknown>;
     protocol?: "http" | "ws" | "grpc" | "tcp" | "udp";
   };
-  /** Fires on graceful shutdown (SIGTERM / SIGINT). Use to stop accepting new work. */
+  /**
+   * Fires from `app.stop()` (or `lifecycle.shutdown()`). Use to stop accepting
+   * new work. The engine does not listen to signals: call `app.stop()` from
+   * `process.on("SIGTERM", …)` yourself.
+   */
   shutdown: undefined;
   /** Final cleanup. Use to close DB connections, flush logs, free resources. */
   destroy: undefined;
@@ -99,10 +103,10 @@ export class LifecycleManager {
 
   /**
    * Transition to **SHUTDOWN** phase.
-   * Stop accepting new requests, close keep-alive connections.
+   * Called by `app.stop()`, which also stops the servers; prefer it:
    *
    * ```ts
-   * process.on("SIGTERM", () => app.lifecycle.shutdown());
+   * process.on("SIGTERM", () => void app.stop());
    * ```
    *
    * @throws If not in INIT or READY.
@@ -131,16 +135,16 @@ export class LifecycleManager {
     return this.state;
   }
 
-  /** Check if current state matches. */
-  is(state: LifecycleState): boolean {
+  /** Check if current state matches (`LifecycleState.READY` or `"ready"`). */
+  is(state: LifecycleState | LifecycleStateName): boolean {
     return this.state === state;
   }
 
   /** Check if a transition to `target` is valid from the current state. */
-  can(target: LifecycleState): boolean {
-    const allowed: Record<LifecycleState, LifecycleState[]> = {
+  can(target: LifecycleState | LifecycleStateName): boolean {
+    const allowed: Record<LifecycleState, LifecycleStateName[]> = {
       [LifecycleState.IDLE]: [LifecycleState.INIT],
-      [LifecycleState.INIT]: [LifecycleState.READY],
+      [LifecycleState.INIT]: [LifecycleState.READY, LifecycleState.SHUTDOWN],
       [LifecycleState.READY]: [LifecycleState.SHUTDOWN],
       [LifecycleState.SHUTDOWN]: [LifecycleState.DESTROYED],
       [LifecycleState.DESTROYED]: [],
@@ -152,8 +156,8 @@ export class LifecycleManager {
    * Assert the current state is one of the allowed values.
    * @throws with a descriptive message if the assertion fails.
    */
-  assert(...allowed: LifecycleState[]): void {
-    if (!allowed.includes(this.state)) {
+  assert(...allowed: (LifecycleState | LifecycleStateName)[]): void {
+    if (!allowed.some((state) => state === this.state)) {
       throw new Error(
         `[Lifecycle] Expected state ${allowed.join(" | ")}, but current state is "${this.state}".`,
       );

@@ -1,0 +1,46 @@
+# sinwan-engine — context/tcp-context
+
+> Source: src/context/tcp-context.ts · Import: sinwan-engine (`TcpContext`, `TCPData`) · Types: dist/context/tcp-context.d.ts
+
+## Purpose
+
+`tcp` in TCP hooks (`open`, `data`, `close`, …): write to and end the socket and read the data given at `listenTCP`/`connectTCP`. One context per event.
+
+## API
+
+- `tcp` (Bun `Socket<TCPData>`); `TCPData` = `{ name, data }`.
+- `tcpData<T>()` — the `data` option of `listenTCP`/`connectTCP`; `tcpName`, `tcpRemoteAddress`, `tcpLocalAddress`.
+- `write(data, byteOffset?, byteLength?)` → bytes written, `end(data?)`, `flush()`, `timeout(seconds)`.
+- `setTCP(socket)`, `reset` — internal.
+
+## How it works
+
+The TCP router takes a pooled context per socket event, emits the `tcp:*` bus event, runs the hook, then disposes and pools it.
+
+## Examples
+
+See routers/llms.tcp-router.txt.
+
+```ts
+// any environment (Bun): a line-based TCP service
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.tcp("upper", { data(tcp, data) { tcp.write(`${tcp.tcpData<{ prefix: string }>()?.prefix}${String(data).toUpperCase()}`); } });
+const listener = await app.listenTCP("upper", { port: 0, data: { prefix: "> " } });
+const port = listener.port;
+const reply = await new Promise<string>((resolve) => {
+  void Bun.connect({ hostname: "localhost", port, socket: { open(s) { s.write("hello"); }, data(s, d) { resolve(String(d)); s.end(); } } });
+});
+console.log(reply); // > HELLO
+await app.stop(true);
+```
+
+## Pitfalls
+
+- TCP is a byte stream: one `data` call is not one message. Frame your protocol (length prefix, newline).
+- The `data` option object is shared by every connection of that listener; do not mutate it per connection.
+
+## Related
+
+- routers/llms.tcp-router.txt — listen, connect, hooks

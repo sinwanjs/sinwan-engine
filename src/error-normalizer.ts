@@ -39,7 +39,11 @@ export class ErrorNormalizer {
 
   /**
    * Normalize any thrown value into a consistent ErrorPayload.
-   * Production mode suppresses internal error details.
+   * Production mode suppresses internal error details: the message of an
+   * error without a 4xx `statusCode` becomes "Internal Server Error" and no
+   * stack is kept. Client errors (`statusCode` 400–499, such as the engine's
+   * own 413/400/415 body errors) keep their message: it is meant for the
+   * client.
    */
   normalize(
     error: unknown,
@@ -52,11 +56,10 @@ export class ErrorNormalizer {
       const stack =
         !isProduction && this.includeStackInDev ? error.stack : undefined;
       return {
-        message: showMessageInProduction
-          ? error.message
-          : isProduction
-            ? "Internal Server Error"
-            : error.message,
+        message:
+          showMessageInProduction || !isProduction || isClientError(statusCode)
+            ? error.message
+            : "Internal Server Error",
         statusCode,
         stack,
       };
@@ -73,14 +76,14 @@ export class ErrorNormalizer {
     }
 
     if (isErrorLike(error)) {
+      const statusCode =
+        typeof error.statusCode === "number" ? error.statusCode : undefined;
       return {
-        message: showMessageInProduction
-          ? error.message
-          : isProduction
-            ? "Internal Server Error"
-            : error.message,
-        statusCode:
-          typeof error.statusCode === "number" ? error.statusCode : undefined,
+        message:
+          showMessageInProduction || !isProduction || isClientError(statusCode)
+            ? error.message
+            : "Internal Server Error",
+        statusCode,
       };
     }
 
@@ -102,6 +105,11 @@ export class ErrorNormalizer {
 }
 
 // ─── Type Guards ──────────────────────────────────────────
+
+/** A 4xx status: the message describes the client's mistake and is safe to show. */
+function isClientError(statusCode: number | undefined): boolean {
+  return statusCode !== undefined && statusCode >= 400 && statusCode < 500;
+}
 
 interface ErrorLike {
   message: string;

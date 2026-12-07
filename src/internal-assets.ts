@@ -27,8 +27,11 @@ export interface InternalAssetsOptions {
   favicon?: boolean | Uint8Array;
   /** Provide custom robots.txt content. Set to false to disable. */
   robots?: boolean | string;
-  /** Provide custom security.txt content. Set to false to disable. */
-  securityTxt?: boolean | string;
+  /**
+   * `/.well-known/security.txt` content (RFC 9116: `Contact:` and `Expires:`
+   * lines). Off by default: there is no sensible default contact.
+   */
+  securityTxt?: string | false;
   /** Provide custom sitemap.xml content. Set to false to disable. */
   sitemap?: boolean | string;
   /** Provide custom manifest.json content. Set to false to disable. */
@@ -36,14 +39,15 @@ export interface InternalAssetsOptions {
   /** Additional custom assets to register. */
   custom?: AssetEntry[];
   /**
-   * Paths to ignore (skip middleware but don't respond — let the router handle them).
-   * Useful for devtools-injected files like /detector.js in Bun --hot mode.
-   * Supports glob patterns (e.g. "/.well-known/*").
+   * Paths exempt from the gate: no asset and no block pattern applies, the
+   * request is routed normally. Use it to carve a route out of a block
+   * pattern (e.g. block "/.well-known/*" but pass "/.well-known/acme/*").
+   * An entry is an exact path, or a prefix ending in `*`.
    */
   passthrough?: string[];
   /**
-   * Path patterns to block with a clean 404 before middleware runs.
-   * Supports glob patterns (e.g. "/.well-known/*").
+   * Paths answered with an empty 404 before middleware runs. An entry is an
+   * exact path ("/admin"), or a prefix ending in `*` ("/admin/*").
    */
   blockPatterns?: string[];
 }
@@ -72,7 +76,6 @@ function binaryResponse(
 }
 
 const DEFAULT_ROBOTS = "User-agent: *\nAllow: /\n";
-const DEFAULT_SECURITY_TXT = "Contact: mailto:security@example.com\n";
 const DEFAULT_SITEMAP =
   '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>';
 const DEFAULT_MANIFEST = JSON.stringify(
@@ -99,7 +102,7 @@ export class InternalAssets {
       enabled = true,
       favicon = true,
       robots = true,
-      securityTxt = true,
+      securityTxt = false,
       sitemap = false,
       manifest = false,
       custom = [],
@@ -139,9 +142,8 @@ export class InternalAssets {
 
     // security.txt
     if (securityTxt !== false) {
-      const content = securityTxt === true ? DEFAULT_SECURITY_TXT : securityTxt;
       this.assets.set("/.well-known/security.txt", (ctx) => {
-        textResponse(ctx, content, "text/plain; charset=utf-8");
+        textResponse(ctx, securityTxt, "text/plain; charset=utf-8");
       });
     }
 
@@ -204,11 +206,20 @@ export class InternalAssets {
    * @param ctx The request context (must have `req` set).
    * @returns - `"handled"`     — an asset matched (or a block pattern responded 404);
    *           the Runtime should stop and finalize the response.
-   *         - `"passthrough"` — a passthrough pattern matched; the Runtime should
-   *           stop without producing a response (let Bun handle it).
+   *         - `"passthrough"` — a passthrough path matched; no asset or block
+   *           pattern applies and the Runtime routes the request normally.
    *         - `"continue"`    — no match; the Runtime should proceed to WS/HTTP.
    */
   handle(ctx: HttpContext): "handled" | "passthrough" | "continue" {
+    // Fast path: nothing registered (the default without the option).
+    if (
+      this.assets.size === 0 &&
+      this.blockPatternList.length === 0 &&
+      this.passthroughSet.size === 0 &&
+      this.passthroughPatterns.length === 0
+    ) {
+      return "continue";
+    }
     const url = ctx.req.url;
     const protoIdx = url.indexOf("://");
     let start = 0;
@@ -228,7 +239,7 @@ export class InternalAssets {
 
     const pathname = url.slice(start, end) || "/";
 
-    // Passthrough: stop the pipeline, let Bun handle it (no response produced)
+    // Passthrough: exempt from assets and block patterns, routed normally
     if (this.passthroughSet.has(pathname) || this.matchPattern(pathname)) {
       return "passthrough";
     }
@@ -256,9 +267,10 @@ export class InternalAssets {
     return false;
   }
 
+  /** An exact path, or a prefix when the pattern contains `*` ("/a/*" matches "/a/x"). */
   private matchGlob(pathname: string, pattern: string): boolean {
-    const prefix = pattern.slice(0, pattern.indexOf("*"));
-    if (!prefix) return false;
-    return pathname.startsWith(prefix);
+    const star = pattern.indexOf("*");
+    if (star === -1) return pathname === pattern;
+    return pathname.startsWith(pattern.slice(0, star));
   }
 }

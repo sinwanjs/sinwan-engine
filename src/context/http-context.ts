@@ -28,6 +28,16 @@ import { httpRespond, type HttpRespondApi } from "./helpers/http-respond";
  * Custom HTTP error class for handling HTTP-specific errors.
  * Extends the native Error class with a statusCode property.
  */
+/** Global-state key of the `redirectWith` store (one per app). */
+const REDIRECT_STORE_KEY = "sinwan:redirect-data";
+/** Upper bound of pending `redirectWith` entries; the oldest is dropped beyond it. */
+const REDIRECT_STORE_LIMIT = 10_000;
+
+interface RedirectEntry {
+  data: unknown;
+  expiresAt: number;
+}
+
 class HttpError extends Error {
   public readonly statusCode: number;
   constructor(message: string, statusCode: number) {
@@ -266,6 +276,15 @@ export class HttpContext extends BaseContext {
   }
 
   /**
+   * Respond with a status and no body (e.g. 204, 205, 304). Content-Type is
+   * not set. Emits `response:set` like the other response methods.
+   */
+  empty(status: number = 204): void {
+    this.guardDoubleResponse();
+    this.commitResponse("text", null, status);
+  }
+
+  /**
    * Redirect to a location.
    */
   redirect(path: string, status: number = 302): void {
@@ -276,8 +295,10 @@ export class HttpContext extends BaseContext {
   }
 
   /**
-   * Redirect to a location with temporary data.
-   * Data is stored in global state using a unique ephemeral key.
+   * Redirect to a location with temporary data, read once on the next
+   * request with {@link redirectData}. The data lives in an app-wide store
+   * for `ttlMs` (default 5 minutes); expired entries are dropped on every
+   * write, and at most 10,000 are kept (the oldest goes first).
    */
   redirectWith<T>(
     path: string,
@@ -285,9 +306,11 @@ export class HttpContext extends BaseContext {
     options: {
       status?: 301 | 302 | 303 | 307 | 308;
       keyParam?: string;
+      /** How long the data can be read, in milliseconds. Default: 300000. */
+      ttlMs?: number;
     } = {},
   ): void {
-    const { status = 302, keyParam = "redirect" } = options;
+    const { status = 302, keyParam = "redirect", ttlMs = 300_000 } = options;
 
     this.guardDoubleResponse();
 
@@ -295,7 +318,17 @@ export class HttpContext extends BaseContext {
     const dataKey = `id_${crypto.randomUUID()}`;
 
     // Store redirect payload
-    this.setGlobal(dataKey, data);
+    const store = this.redirectStore();
+    const now = Date.now();
+    for (const [key, entry] of store) {
+      if (entry.expiresAt <= now) store.delete(key);
+    }
+    while (store.size >= REDIRECT_STORE_LIMIT) {
+      const oldest = store.keys().next().value;
+      if (oldest === undefined) break;
+      store.delete(oldest);
+    }
+    store.set(dataKey, { data, expiresAt: now + ttlMs });
 
     // Build safe URL
     const url = new URL(path, this.req.url);
@@ -322,7 +355,22 @@ export class HttpContext extends BaseContext {
       return undefined;
     }
 
-    return this.getGlobalOnce<V>(dataKey);
+    const store = this.redirectStore();
+    const entry = store.get(dataKey);
+    if (!entry) return undefined;
+    store.delete(dataKey);
+    if (entry.expiresAt <= Date.now()) return undefined;
+    return entry.data as V;
+  }
+
+  /** The app-wide `redirectWith` store, kept in global state. */
+  private redirectStore(): Map<string, RedirectEntry> {
+    let store = this.getGlobal<Map<string, RedirectEntry>>(REDIRECT_STORE_KEY);
+    if (!store) {
+      store = new Map();
+      this.setGlobal(REDIRECT_STORE_KEY, store);
+    }
+    return store;
   }
 
   /**

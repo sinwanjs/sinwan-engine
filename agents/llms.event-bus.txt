@@ -1,0 +1,56 @@
+# sinwan-engine — event-bus
+
+> Source: src/event-bus.ts · Import: sinwan-engine (`EventBus`, `EventBusOptions`) · Types: dist/event-bus.d.ts
+
+## Purpose
+
+The app-wide event bus (`app.bus`): the engine emits request, response, socket and gRPC events on it (llms.types.txt `InternalEventPayloads`), and apps emit their own. Listeners get the context, the payload and metadata; async emission runs them in order and lets one stop the rest. Wildcards (`"request:*"`, `"*"`) and `AbortSignal` removal are built in.
+
+## API
+
+- `new EventBus(options?: EventBusOptions)` — `{ captureRejections? = false, maxListeners? = 100, enableWildcards? = true, wildcardDelimiter? = ":", maxDispatchCacheSize? = 500, maxHasListenersCacheSize? = 500 }`.
+- Listening: `on(event, handler, { signal }?)`, `addListener`, `once`, `prependListener`, `prependOnceListener`, `off` / `removeListener`, `removeAllListeners(event?)`. Built-in event names give typed payloads. An aborted `signal` removes the listener.
+- Emitting (each takes `(event, ctx, payload?, options?: EmitOptions)`):
+  - `emitAsync` → `Promise<"CONTINUE" | "STOP">` — listeners in order, each awaited; a listener returning `"STOP"`, or a stopped `ctx` (`ctx.stop()`), ends the emission unless `forceDelivery`; a throwing listener rejects it.
+  - `emitSync` → `"CONTINUE" | "STOP"` — the same without awaiting (an async listener's `"STOP"` is ignored, with a warning).
+  - `emitParallel` → `Promise<void>` — all listeners at once; errors go to `errorMonitor` listeners, never thrown; no STOP.
+- Dispatch order for `"request:start"`: listeners of `request:start`, then `request:*`, then `*`.
+- `hasListeners(event)` (includes wildcards; cached, kept exact when `once` or signal listeners go away), `eventNames()`, `listenerCount(event)`, `rawListeners(event)`, `setMaxListeners(n)`, `getMaxListeners()`.
+- Each emission records an `EventTraceEntry` on the context (`ctx.getEventTrace()`, context/llms.base-context.txt).
+
+## How it works
+
+A Node `EventEmitter` stores the listeners. Emission computes the dispatch list (exact name, then each namespace wildcard, then `*`), caches it per event name, and calls each raw listener with `(ctx, payload, meta)`. `meta.sequence` is a counter per bus.
+
+## Examples
+
+```ts
+// any environment (Bun): wildcards, STOP and parallel emission
+import { EventBus, HttpContext, ErrorHandler } from "sinwan-engine";
+
+const bus = new EventBus();
+const ctx = new HttpContext({ bus, errorHandler: new ErrorHandler() });
+const seen: string[] = [];
+bus.on("order:*", (_ctx, _payload, meta) => { seen.push(`wildcard ${meta?.event}`); });
+bus.on("order:created", (_ctx, payload) => { seen.push(`created ${JSON.stringify(payload)}`); return "STOP"; });
+const result = await bus.emitAsync("order:created", ctx, { id: 7 });
+console.log(result, seen); // STOP [ "created {\"id\":7}" ]
+await bus.emitParallel("order:paid", ctx);
+console.log(seen.at(-1)); // wildcard order:paid
+const controller = new AbortController();
+bus.on("order:shipped", () => { seen.push("shipped"); }, { signal: controller.signal });
+controller.abort();
+bus.emitSync("order:shipped", ctx);
+console.log(seen.includes("shipped"), bus.listenerCount("order:shipped")); // false 0
+```
+
+## Pitfalls
+
+- `emitAsync` rejects when a listener throws: wrap risky listeners, or use `emitParallel` for side effects.
+- Before 4.0.0: `hasListeners()` stayed `true` after a `once` listener fired or a signal removed the last listener (the engine then took its slower async path).
+- `maxListeners` is 100 per event: every concurrent request that registers a scoped `ctx.on(...)` adds one bus listener (context/llms.base-context.txt).
+
+## Related
+
+- llms.types.txt — event names and payloads
+- context/llms.base-context.txt — scoped listeners (`ctx.on`/`ctx.once`)

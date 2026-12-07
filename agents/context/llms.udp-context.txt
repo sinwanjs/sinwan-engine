@@ -1,0 +1,46 @@
+# sinwan-engine — context/udp-context
+
+> Source: src/context/udp-context.ts · Import: sinwan-engine (`UdpContext`, `UDPData`) · Types: dist/context/udp-context.d.ts
+
+## Purpose
+
+`ctx` in UDP hooks: send datagrams (to the sender or anywhere), join multicast groups, read the socket's data and address. One context per event.
+
+## API
+
+- `udp` (the socket, `SinwanUDPSocket<UDPData>`); `UDPData` = `{ name, data }`.
+- `udpData<T>()`, `udpName`, `udpAddress` (`{ address, port, family }`), `udpClosed`.
+- `sendUDP(data, port?, address?)` — to `port` + `address`, or to the connected peer when both are omitted; `sendManyUDP(packets)`.
+- `addMembershipUDP(group, interface?)`, `dropMembershipUDP(group, interface?)`.
+- `setUDP(socket)`, `reset` — internal.
+
+## How it works
+
+The UDP router takes a pooled context per datagram/event, emits `udp:*`, runs the hook, disposes and pools it.
+
+## Examples
+
+See routers/llms.udp-router.txt.
+
+```ts
+// any environment (Bun): reply to the sender of a datagram
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.udp("echo", { data(ctx, data, port, addr) { ctx.sendUDP(`pong:${data}`, port, addr); } });
+const server = await app.listenUDP("echo", { hostname: "127.0.0.1", port: 0 });
+const reply = await new Promise<string>(async (resolve) => {
+  const client = await Bun.udpSocket({ socket: { data(_s, buf) { resolve(String(buf)); client.close(); } } });
+  client.send("ping", server.address.port, "127.0.0.1");
+});
+console.log(reply); // pong:ping
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `sendUDP(data, port)` without an address ignores `port` and sends to the connected peer (or fails on an unconnected socket); pass both.
+
+## Related
+
+- routers/llms.udp-router.txt — listen, connect, hooks

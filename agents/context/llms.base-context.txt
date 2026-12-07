@@ -1,0 +1,58 @@
+# sinwan-engine — context/base-context
+
+> Source: src/context/base-context.ts · Import: sinwan-engine (`BaseContext`, `ContextOptions`, `ContextProtocol`) · Types: dist/context/base-context.d.ts
+
+## Purpose
+
+What every context shares, whatever the protocol: per-request state (`ctx.set/get`), app-wide state (`ctx.setGlobal/getGlobal`), flow control (`stop`, `skip`, `respond`, `fail`), events scoped to this request (`ctx.on/once`), cleanup hooks (`onDispose`) and an event trace. `HttpContext`, `WsContext`, `TcpContext`, `UdpContext` and `GrpcContext` extend it.
+
+## API
+
+- `protocol: ContextProtocol` (`"http" | "ws" | "tcp" | "udp" | "grpc"`), `server` (Bun server, if any), `requestId` (`sinwan-request-<uuid v7>`, created on first read; settable).
+- **Request state** — `set(key, value)`, `get<T>(key)`, `getOnce(key)` (read and delete), `update(key, fn)`, `has`, `clear(key)`, `clearAll()`, `snapshot()` (frozen copy), `state` (the `Map`), `exportState()` (keys not starting with `_`) / `importState(record)`.
+- **Global state** (shared by every context of the app) — `setGlobal`, `getGlobal`, `getGlobalOnce`, `updateGlobal`, `clearGlobal`, `clearAllGlobal`, `hasGlobal`, `snapshotGlobal`.
+- **Flow control** (read by the HTTP chain runner after each handler):
+  - `stop()` — run no more handlers (no response set);
+  - `skip(count = 1)` — skip the next `count` handlers;
+  - `respond()` — end the chain early (response already prepared by other means);
+  - `fail(error)` — end the chain and hand `error` to the error handler (like `throw`);
+  - `isStopped()`, `hasResponded()`, `isStreaming()`, `isSkipped()`, `skipCount`, `clearSkip()`, `isRespondEarly()`, `isFailed()`, `failError`, `clearFail()`.
+- **Events** — `ctx.on(event, handler)`, `ctx.once(event, handler)` (the first time the event fires *for this context*), `ctx.off(event, handler)`: bus listeners that only fire for this context and are removed when it is disposed; `emitAsync(event, payload?)`, `emitSync(event, payload?)` (source `"context"`); `attachBus(bus)`; `scopedHandlers`.
+- **Cleanup** — `onDispose(callback)` (after the response is built and `request:end` fired; at once if already disposed), `dispose()`.
+- **Trace** — `getEventTrace()` / `eventTrace`: the last 100 events emitted with this context (`ContextOptions.trace`), `recordEvent` (used by the bus).
+- `ContextOptions` = `{ requestId?, bus?, trace?, server?, errorHandler, global? }`; `reset(options)`, `markReleased()` — used by the runtime's pools.
+
+## How it works
+
+Flags live in one bitmask. Contexts are pooled: `reset` clears request state, flags, scoped listeners and the trace before reuse, so a context is valid only while its request (or socket event) is being handled.
+
+## Examples
+
+```ts
+// any environment (Bun): request state, skip and onDispose
+import { Sinwan, type HttpContext } from "sinwan-engine";
+
+const app = await Sinwan.create();
+const cleaned: string[] = [];
+const auth = (ctx: HttpContext) => {
+  if (ctx.req.headers.get("authorization") === "Bearer ok") ctx.set("user", "ana");
+  else ctx.skip(); // skip the next handler (requireUser), so the public handler answers
+  ctx.onDispose(() => { cleaned.push(ctx.requestId.startsWith("sinwan-request-") ? "released" : "?"); });
+};
+const requireUser = (ctx: HttpContext) => { ctx.json({ hello: ctx.get<string>("user") }); };
+app.get("/me", auth, requireUser, (ctx) => ctx.json({ hello: "guest" }));
+console.log(JSON.stringify(await (await app.request("/me", { headers: { authorization: "Bearer ok" } })).json())); // {"hello":"ana"}
+console.log(JSON.stringify(await (await app.request("/me")).json()), cleaned); // {"hello":"guest"} [ "released", "released" ]
+```
+
+## Pitfalls
+
+- Every scoped listener is a bus listener: more than 100 requests in flight with `ctx.on("response:set", …)` print Node's `MaxListenersExceededWarning`, and each event calls every request's listener. Prefer one app-level `app.bus.on(...)`.
+- `skip()` after the chain already responded or stopped does nothing; outside production it prints a `console.warn`.
+- Global state is process memory shared by all requests; it is not a cache with expiry.
+- Before 4.0.0: a scoped `ctx.once` could be used up by another request's event (it then never ran for its own request), and `skip()` after a response raised an error reported to `onError`.
+
+## Related
+
+- context/llms.http-context.txt — the HTTP surface
+- llms.event-bus.txt — the bus behind `ctx.on`

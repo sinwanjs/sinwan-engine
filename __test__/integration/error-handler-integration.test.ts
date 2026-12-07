@@ -478,7 +478,7 @@ describe("ErrorHandler — Integration Tests", () => {
       expect(body.stack).toBeUndefined();
     });
 
-    test("production with showMessageInProduction shows message", async () => {
+    test("production keeps the message of a 4xx error", async () => {
       setEnv("production");
       const app = new Sinwan();
       app.get("/visible", () => {
@@ -489,10 +489,11 @@ describe("ErrorHandler — Integration Tests", () => {
         throw err;
       });
 
-      // The runtime calls handle() without showMessageInProduction, so it masks
+      // A client error's message is meant for the client: not masked (4.0.0)
       const res = await app.request("http://localhost/visible");
       const body = (await res.json()) as Record<string, unknown>;
-      expect(body.error).toBe("Internal Server Error");
+      expect(res.status).toBe(400);
+      expect(body.error).toBe("visible error");
     });
 
     test("production still returns correct status code", async () => {

@@ -1128,15 +1128,15 @@ describe("HTTPRouter", () => {
       await Bun.file(testFile).delete();
     });
 
-    test("returns 404 for non-existent file (fall-through)", async () => {
+    test("returns 404 for non-existent file", async () => {
       const router = new HTTPRouter();
       router.static("/public", "/tmp");
       const res = await runFetch(
         router,
         createMockReq("http://localhost/public/nonexistent.xyz"),
       );
-      // Static handler matches but doesn't respond → 500 from finalizeResponse
-      expect(res.status).toBe(500);
+      // Static handler matches, finds no file, no all() fallback → router 404
+      expect(res.status).toBe(404);
     });
 
     test("rejects path traversal with ..", async () => {
@@ -1157,8 +1157,8 @@ describe("HTTPRouter", () => {
         router,
         createMockReq("http://localhost/public/%2e%2e%2f%2e%2e%2fetc%2fpasswd"),
       );
-      // Matches /public/* but handler rejects traversal → no response → 500
-      expect(res.status).toBe(500);
+      // Matches /public/* but handler rejects traversal → 404
+      expect(res.status).toBe(404);
     });
 
     test("rejects invalid encoding", async () => {
@@ -1168,19 +1168,19 @@ describe("HTTPRouter", () => {
         router,
         createMockReq("http://localhost/public/%invalid%encoding"),
       );
-      // Invalid encoding → handler returns early → no response → 500
-      expect(res.status).toBe(500);
+      // Invalid encoding → handler returns early → 404
+      expect(res.status).toBe(404);
     });
 
-    test("empty subpath returns 500", async () => {
+    test("empty subpath returns 404", async () => {
       const router = new HTTPRouter();
       router.static("/public", "/tmp");
       const res = await runFetch(
         router,
         createMockReq("http://localhost/public/"),
       );
-      // Empty subpath → handler returns early → no response → 500
-      expect(res.status).toBe(500);
+      // Empty subpath → handler returns early → 404
+      expect(res.status).toBe(404);
     });
 
     test("serves file from root prefix", async () => {

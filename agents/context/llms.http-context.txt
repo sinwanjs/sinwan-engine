@@ -1,0 +1,101 @@
+# sinwan-engine — context/http-context
+
+> Source: src/context/http-context.ts · Import: sinwan-engine (`HttpContext`) · Types: dist/context/http-context.d.ts
+
+## Purpose
+
+`ctx` in HTTP handlers: the request (`ctx.req`, `ctx.params`, `ctx.query`, `ctx.cookies`, `ctx.parseBody()`), the response (`ctx.json`, `ctx.text`, `ctx.html`, `ctx.redirect`, `ctx.stream`, `ctx.sse`, `ctx.file`, status helpers such as `ctx.notFound()`), uploads (`ctx.saveFile`) and errors (`ctx.catch`). Inherits state, flow control and scoped events from context/llms.base-context.txt.
+
+## API
+
+### Request
+
+- `req` (Bun `Request`), `pathname` (trailing slash removed), `params` (route params, URL-decoded; `_wildcard` for `*` stays raw), `query` (`URLSearchParams`), `cookies` (Bun `CookieMap`: `get`, `has`, `set(name, value, options)`, `delete`; changes become `Set-Cookie`), `clientIP` (`{ address, port, family }`, `undefined` without a server), `maxBodySize` (default 10 MB, per request).
+- `parseBody<T>()` — by `Content-Type`: JSON → parsed value; urlencoded/multipart → `Record<string, string | File>`; anything else → text. Cached. Throws `413` (too large), `400` (unparsable).
+- `formData()` — the raw `FormData` (`415` if not a form, `400` if empty or broken, `413`).
+- `saveFile(field, dest, { maxSize?, allowedTypes? }?)` → bytes written; `saveFiles([{ field, dest }])` → `Map<field, bytes>`.
+
+### Response (each one sets the response once: a second call throws `Response already sent`)
+
+- `json(data, status?)`, `text(string, status?)`, `html(string | Promise<string>, status?)` (returns a promise for a promise: `return`/`await` it), `buffer(bytes, status?, contentType?)`, `file(path, status?, contentType?)`, `stream(readable, status?, contentType?)`, `iterate(asyncIterable | generatorFn, status?, contentType?)`.
+- `sse({ status?, retry?, timeout? }?)` → `SSEController` (`send(data, event?, id?, retry?)`, `comment(text)`, `close()`); the context lives until `close()` or the client disconnects.
+- `empty(status = 204)` — a status with no body and no `Content-Type` (204, 205, 304).
+- `redirect(path, status = 302)`; `redirectWith(path, data, { status?, keyParam? = "redirect", ttlMs? = 300000 })` + `redirectData<T>(keyParam?)` on the next request: one-time data in an app-wide store, readable once and for `ttlMs`; expired entries are dropped and at most 10,000 kept.
+- `statusCode`, `body`, `headers` (`Headers`), `setHeader(key, value)` (emits `header:set`), `hasHeaders()`.
+- Status helpers copied onto `ctx` (`ctx.ok()`, `ctx.notFound("…")`, …, also as `ctx.httpRespond`): context/helpers/llms.http-respond.txt.
+- `setTimeout(seconds)` — per-request idle timeout (SSE, long polls).
+- `catch(error, _ctx?, showMessageInProduction?)` — run the error handler on `this` from a `try/catch`.
+- Internal: `setReq`, `reset`, `setRawResponse(body, status, contentType?)` (no `response:set` event), `cookieHeaders()`, `applyCookieHeaders()`.
+
+## How it works
+
+Responding stores the body and status, sets the responded and stopped flags (the chain stops after the current handler) and emits `response:set`. `buildResponse` (llms.response.txt) turns that into a `Response` after the chain. Stream, iterator and SSE bodies keep the context out of the pool until they end.
+
+## Examples
+
+```ts
+// any environment (Bun): body parsing, query, cookies, redirects, status helpers
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.post("/todos", async (ctx) => {
+  const todo = await ctx.parseBody<{ title?: string }>();
+  if (!todo.title) return ctx.badRequest("title is required");
+  ctx.cookies.set("last", todo.title, { path: "/" });
+  ctx.json({ title: todo.title, page: ctx.query.get("page") }, 201);
+});
+app.get("/old", (ctx) => ctx.redirect("/todos", 301));
+const post = (body: unknown) => app.request("/todos?page=2", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const ok = await post({ title: "milk" });
+console.log(ok.status, JSON.stringify(await ok.json()), ok.headers.get("set-cookie")); // 201 {"title":"milk","page":"2"} last=milk; Path=/; SameSite=Lax
+const bad = await post({});
+console.log(bad.status, JSON.stringify(await bad.json())); // 400 {"error":"title is required"}
+const old = await app.request("/old");
+console.log(old.status, old.headers.get("location")); // 301 http://localhost/todos
+```
+
+```ts
+// any environment (Bun): server-sent events through a real server
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.get("/events", (ctx) => {
+  const events = ctx.sse();
+  events.send({ step: 1 }, "progress");
+  events.send("done");
+  events.close();
+});
+const server = await app.listen(0);
+const text = await (await fetch(`http://localhost:${server.port}/events`)).text();
+console.log(JSON.stringify(text)); // ": ok\n\nevent: progress\ndata: {\"step\":1}\n\ndata: done\n\n"
+await app.stop(true);
+```
+
+```ts
+// any environment (Bun): decoded params and one-time redirect data
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.get("/users/:name", (ctx) => ctx.text(ctx.params.name ?? ""));
+app.post("/save", (ctx) => ctx.redirectWith("/done", { saved: 3 }, { ttlMs: 60_000 }));
+app.get("/done", (ctx) => ctx.json({ flash: ctx.redirectData<{ saved: number }>() ?? null }));
+console.log(await (await app.request("/users/caf%C3%A9%20ana")).text()); // café ana
+const location = new URL((await app.request("/save", { method: "POST" })).headers.get("location") ?? "");
+const done = async () => JSON.stringify(await (await app.request(location.pathname + location.search)).json());
+console.log(await done(), await done()); // {"flash":{"saved":3}} {"flash":null}
+```
+
+## Pitfalls
+
+- `ctx.html(promise)` must be returned or awaited: otherwise the chain ends without a response (`500 "No response was produced."`) and the late body throws `Response already sent` as an unhandled rejection.
+- `parseBody()` reads the body once; `ctx.req.json()` after it fails (body used).
+- For chunked multipart uploads (no `Content-Length`), `maxBodySize` is checked after Bun has read the whole body: put a size limit in your proxy too.
+- `ctx` is pooled: never keep it after the handler finished.
+- Do not decode params again (`decodeURIComponent(ctx.params.x)` would turn `%25` into `%` twice); a malformed escape is kept raw.
+- Before 4.0.0: params were raw (`john%20doe`), and `redirectWith` data stayed in global state until read.
+
+## Related
+
+- context/llms.base-context.txt — state, `stop`/`skip`, scoped events
+- context/helpers/llms.http-respond.txt — `ctx.notFound()` and friends
+- llms.error-handler.txt — what thrown errors become

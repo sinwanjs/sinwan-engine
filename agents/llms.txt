@@ -1,0 +1,45 @@
+# sinwan-engine
+
+> A Bun server framework: one `Sinwan` app serves HTTP routes (with middleware, CORS, static files, SSE, uploads), WebSockets, TCP, UDP and gRPC (with sinwan-grpc), sharing one event bus, one lifecycle, one error handler and pooled per-request contexts. Read "Rules" before writing handlers.
+
+These files describe the `sinwan-engine` package for coding agents. Each file under `agents/` documents one source file (`agents/llms.<name>.txt` ↔ `src/<name>.ts`, `agents/<folder>/llms.<name>.txt` ↔ `src/<folder>/<name>.ts`), and every `dist/*.d.ts` names its doc in its first line. Requires Bun.
+
+## Rules
+
+- **Start with `await Sinwan.create(options)`**, register middleware, routes and modules, then `await app.listen(port)`. Call `listen()` once and before `listenTCP`/`listenUDP`/`listenGRPC`. [sinwan](llms.sinwan.txt)
+- **No `next()`**: a handler either responds (`ctx.json`, `ctx.text`, `ctx.notFound(...)`, …), or returns and the engine runs the next one. Every chain must end in a response, otherwise `500 "No response was produced."`. Respond once (a second call throws). [http-context](context/llms.http-context.txt)
+- **Middleware is copied at registration**: `app.use(...)` (and `cors()`) before the routes it should wrap. [http-router](routers/llms.http-router.txt)
+- **Errors**: `throw` in handlers (or `ctx.fail(error)`); configure `error: { onError, formatResponse }`. In production, messages are masked to `"Internal Server Error"` unless the error carries a 4xx `statusCode`; map your own error classes in `formatResponse`. [error-handler](llms.error-handler.txt)
+- **Contexts are pooled**: never keep `ctx` after the handler's promise settles; per-request data goes in `ctx.set/get`, app data in `ctx.setGlobal` or your own modules. [base-context](context/llms.base-context.txt)
+- **Events**: app-wide listeners on `app.bus` (`request:end`, `response:set`, `ws:*`, …); keep listeners from throwing. [event-bus](llms.event-bus.txt)
+- **Lifecycle**: `app.lifecycle.on("ready" | "shutdown" | "destroy", …)`; handle `SIGTERM` yourself with `app.stop()`. [lifecycle-manager](llms.lifecycle-manager.txt)
+- **Test with `app.request(path, init)`** (no server); WebSockets, TCP and UDP need `listen*(0)` and `app.stop(true)`. [sinwan](llms.sinwan.txt)
+- **4.0.0 changed behaviour** (see the CHANGELOG): params are decoded, duplicate param/WS routes throw, static misses answer 404, the 1xx helpers are gone and 3xx helpers take a location, UDP listens on `127.0.0.1`, `securityTxt` is off by default. Each doc's Pitfalls note "Before 4.0.0" where it matters.
+
+## Docs
+
+- [index](llms.index.txt): every export and its doc
+- [sinwan](llms.sinwan.txt): the app — create, use, routes, listen, request, stop
+- [runtime](llms.runtime.txt): the request pipeline, context pools, plugins' runtime
+- [lifecycle-manager](llms.lifecycle-manager.txt): init → ready → shutdown → destroyed
+- [event-bus](llms.event-bus.txt): emit, listen, wildcards, STOP
+- [types](llms.types.txt): event payloads, lifecycle states, SSE, plugins
+- [error-handler](llms.error-handler.txt): error responses, `formatResponse`
+- [error-normalizer](llms.error-normalizer.txt): payloads, production masking
+- [internal-assets](llms.internal-assets.txt): favicon, robots, block patterns
+- [modules](llms.modules.txt): `createPlugin`, `createHttpModule`, WS/TCP/UDP/gRPC modules
+- [response](llms.response.txt): building the `Response` (internal)
+- [context/base-context](context/llms.base-context.txt): state, flow control, scoped events
+- [context/http-context](context/llms.http-context.txt): request, body, cookies, responses, SSE, uploads
+- [context/ws-context](context/llms.ws-context.txt): WebSocket hooks' context
+- [context/tcp-context](context/llms.tcp-context.txt): TCP hooks' context
+- [context/udp-context](context/llms.udp-context.txt): UDP hooks' context
+- [context/grpc-context](context/llms.grpc-context.txt): gRPC calls' context
+- [context/index](context/llms.index.txt): the contexts barrel (internal)
+- [context/helpers/http-respond](context/helpers/llms.http-respond.txt): `ctx.ok()`, `ctx.notFound()`, …
+- [context/helpers/grpc-provider](context/helpers/llms.grpc-provider.txt): the gRPC provider contract
+- [middleware/cors](middleware/llms.cors.txt): CORS
+- [routers/http-router](routers/llms.http-router.txt): paths, params, 404/405, groups, static files
+- [routers/ws-router](routers/llms.ws-router.txt): WebSocket routes and upgrade
+- [routers/tcp-router](routers/llms.tcp-router.txt): TCP servers and clients
+- [routers/udp-router](routers/llms.udp-router.txt): UDP sockets

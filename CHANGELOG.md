@@ -2,6 +2,47 @@
 
 All notable changes to **Sinwan Engine** are documented in this file. The format follows [Keep a Changelog](https://keepachangelog.com/) and Sinwan Engine adheres to [Semantic Versioning](https://semver.org/).
 
+## [4.0.0] — 2026-12-02 — Production fixes from the agent-docs review; agent docs
+
+Fixes the 19 issues found while writing the agent docs. Some fixes change public behaviour, listed under **Breaking**; nothing is deprecated, broken API is removed.
+
+### Breaking
+
+- **Removed `ctx.continue()`, `ctx.switchingProtocols()`, `ctx.processing()`, `ctx.earlyHints()`** (and on `ctx.httpRespond`): a `Response` cannot carry a 1xx status, so they always failed (Bun's 500 page).
+- **3xx redirect helpers take the target**: `movedPermanently(location)`, `found(location)`, `seeOther(location)`, `temporaryRedirect(location)`, `permanentRedirect(location)` set `Location` (like `ctx.redirect`). Before, they took a message and redirected nowhere.
+- **`noContent()`, `resetContent()`, `notModified()` take no argument and send no body** (and no `Content-Type`). New `ctx.empty(status = 204)` does the same for any status.
+- **Route params are URL-decoded**: `/users/john%20doe` gives `ctx.params.name === "john doe"`; a malformed escape stays raw. `_wildcard` stays raw. Remove your own `decodeURIComponent(ctx.params…)`.
+- **Registering the same param/wildcard route twice throws** `Duplicate route` (like static paths). Before, the handlers were silently merged.
+- **WebSocket routes are patterns** (`/rooms/:id`, `/live/*`), and registering the same path twice throws `Duplicate WebSocket route` (it silently replaced the route). `WSSData` gains `route` and `params`.
+- **`listenUDP` listens on `127.0.0.1` by default** (it was `0.0.0.0`, every interface). Pass `hostname: "0.0.0.0"` to receive from other machines.
+- **`internalAssets.securityTxt` is `string | false`, default `false`**: the default `Contact: mailto:security@example.com` placeholder is gone.
+- **A block/passthrough pattern without `*` is an exact path** (`"/admin"` blocked `/administrator` too); `"*"` alone now matches every path.
+
+### Fixed
+
+- **A second `app.listen()` leaked the first server**, which kept serving after `app.stop()`. It now throws `Already listening` before starting anything.
+- **`app.listen()` after `listenTCP`/`listenUDP`/`listenGRPC` failed** with `Cannot transition to "ready" from "ready"`; any order works. `listen()` without `Sinwan.create()` fails before starting a server.
+- **A scoped `ctx.once(event)` could be used up by another request's event** and then never ran for its own request.
+- **A throwing `request:end` listener failed the request** (Bun's 500 page, context not pooled); it is logged and reported to `error.onError`. A response Bun cannot build (e.g. an invalid status) answers `500 { error: "Internal Server Error" }` the same way.
+- **`app.static()` answered `500 "No response was produced."` for a missing file**: it answers the router's 404, or falls through to a matching `all()` route (SPA fallback).
+- **Production masked client-error messages**: errors with a 4xx `statusCode` (including the engine's own 413/400/415 body errors) keep their message; other errors are still masked.
+- **`redirectWith` data never expired**: entries live for `ttlMs` (new option, default 5 minutes), expired ones are dropped on every write, and the store keeps at most 10,000.
+- **`internalAssets.passthrough` paths answered 500**: they are exempt from assets and block patterns and routed normally.
+- **`app.internalAssets.register()` did nothing without the `internalAssets` option**; it works now (and no default asset is served without the option).
+- **`EventBus.hasListeners()` stayed `true`** after a `once` listener fired or a signal removed the last listener.
+- **`ctx.skip()` after the chain halted raised an error** reported to `onError`; it is a `console.warn` outside production, as documented.
+- `LifecycleManager.can("shutdown")` is `true` in `init` (as `shutdown()` allows).
+- Docs: `idleTimeout` is in seconds (0–255); the `install()` example used a bus `init` event that never fires; `use()` mentioned a non-existent `Sinwan.add`; the lifecycle claimed SIGTERM handling (there is none: call `app.stop()` from your handler); the missing-gRPC-provider error names `app.register(sinwanGRPC)`.
+
+### Added
+
+- **`LifecycleState` is exported as a value**, and `is`/`can`/`assert` accept state names (`app.lifecycle.is("ready")`); new type `LifecycleStateName`.
+- `ws.params` / `WSSData.params` (and `ctx.params` in `upgrade`) for WebSocket route params.
+- `ctx.empty(status)`; `redirectWith(…, { ttlMs })`.
+- `file:saved` in `InternalEventPayloads`.
+- `app.listenTCP` overloads: `TCPSocketListener` (with `.port`) for host/port, `UnixSocketListener` with `unix`.
+- **Agent docs** in `agents/` (shipped in the package): one `llms.<file>.txt` per source file plus a rules-first `agents/llms.txt`, every example run against the built package and type-checked. Each `dist/*.d.ts` names its doc in its first line. `bun run check:agents` (also in CI and `prepublishOnly`, which now also runs the tests) fails when a source file has no doc or a doc misses an export.
+
 ## [3.2.1] — 2026-10-31 — `app.request()` without a server
 
 ### Fixed

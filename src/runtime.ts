@@ -171,10 +171,9 @@ export class Runtime {
   private gateInternalAssets(ctx: HttpContext): boolean {
     const assets = this.internalAssets;
     if (!assets) return false;
-    const result = assets.handle(ctx);
-    if (result === "continue") return false;
-    // "handled" (response set) or "passthrough" (stop, no response → 500)
-    return true;
+    // "passthrough" exempts the path from assets and block patterns; it is
+    // then routed like any other request.
+    return assets.handle(ctx) === "handled";
   }
 
   /**
@@ -191,7 +190,18 @@ export class Runtime {
       ctx.json({ error: "No response was produced." }, 500);
     }
 
-    const res = buildResponse(ctx);
+    let res: Response;
+    try {
+      res = buildResponse(ctx);
+    } catch (error: unknown) {
+      // A body/status the Web Response cannot carry (e.g. a status below 200):
+      // answer a plain 500 rather than failing the request and leaking ctx.
+      this.reportFinalizeError("could not build the response", error, ctx);
+      res = Response.json(
+        { error: "Internal Server Error" },
+        { status: 500 },
+      );
+    }
 
     // Ensure request:end fires
     if (startTime > 0) {
@@ -199,12 +209,17 @@ export class Runtime {
       if (this.bus.hasListeners("request:end")) {
         // We use emitSync here to avoid creating more promises in the finalization phase.
         // Tracing/Metrics listeners should generally be sync or handle their own async.
-        this.bus.emitSync(
-          "request:end",
-          ctx,
-          { durationMs },
-          { ...this.runtimeEmitOptions, forceDelivery: true },
-        );
+        // A failing listener must not change the response that is already built.
+        try {
+          this.bus.emitSync(
+            "request:end",
+            ctx,
+            { durationMs },
+            { ...this.runtimeEmitOptions, forceDelivery: true },
+          );
+        } catch (error: unknown) {
+          this.reportFinalizeError("request:end listener failed", error, ctx);
+        }
       }
     }
 
@@ -229,6 +244,16 @@ export class Runtime {
     }
 
     return res;
+  }
+
+  /** Log an error raised after the response was decided, and report it to `error.onError`. */
+  private reportFinalizeError(
+    what: string,
+    error: unknown,
+    ctx: HttpContext,
+  ): void {
+    console.error(`[sinwan] ${what}:`, error);
+    void this.errorHandler.normalizer.report(error, ctx);
   }
 
   private async handleError(ctx: HttpContext, error: unknown): Promise<void> {

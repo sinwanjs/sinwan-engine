@@ -1,0 +1,32 @@
+# sinwan-engine — context/index
+
+> Source: src/context/index.ts · Import: internal (a barrel; the package entry re-exports the same names) · Types: dist/context/index.d.ts
+
+## Purpose
+
+Re-exports the context classes for the engine's own modules: `BaseContext`, `ContextOptions`, `ContextProtocol`, `HttpContext`, `WsContext`, `WSSData`, `TcpContext`, `TCPData`, `UdpContext`, `UDPData`, `GrpcContext`, `GRPCData`.
+
+## API
+
+The names above; import them from `sinwan-engine`.
+
+## How it works
+
+`export { … } from "./…"` lines only.
+
+## Examples
+
+```ts
+// any environment (Bun): the classes are the same from the package entry
+import { HttpContext, BaseContext } from "sinwan-engine";
+
+console.log(HttpContext.prototype instanceof BaseContext); // true
+```
+
+## Pitfalls
+
+- `src/` is not published: import from `sinwan-engine`.
+
+## Related
+
+- context/llms.base-context.txt, context/llms.http-context.txt, context/llms.ws-context.txt, context/llms.tcp-context.txt, context/llms.udp-context.txt, context/llms.grpc-context.txt

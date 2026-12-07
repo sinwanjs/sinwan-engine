@@ -3,6 +3,8 @@ import { $ } from "bun";
 
 await $`bunx rimraf dist`;
 await $`bunx tsc -p tsconfig.build.json`;
+// Agent docs: each dist/*.d.ts names its doc in agents/ (first line).
+await $`bun run scripts/write-agent-pointers.ts`;
 
 await Bun.build({
   entrypoints: ["./src/index.ts"],

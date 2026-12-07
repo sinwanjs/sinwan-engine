@@ -359,8 +359,8 @@ export abstract class BaseContext {
    * **Note:** if a response has already been set (`ctx.json()`, `ctx.text()`,
    * etc.) or the chain has been halted (`ctx.stop()`, `ctx.respond()`), the
    * `runChain` runner checks those flags BEFORE `isSkipped()` and returns
-   * early — so `skip()` will have no effect in that case. A dev-mode warning
-   * is emitted when this happens.
+   * early — so `skip()` will have no effect in that case. A `console.warn`
+   * is printed when this happens outside production.
    *
    * @param count Number of handlers to skip (default: 1). Values < 1 are no-ops.
    */
@@ -489,7 +489,11 @@ export abstract class BaseContext {
     return this;
   }
 
-  /** Register a once-only listener scoped to this context. */
+  /**
+   * Register a once-only listener scoped to this context: it runs the first
+   * time the event fires **for this context**, then removes itself. Events of
+   * other contexts do not use it up.
+   */
   once<E extends keyof InternalEventMap>(
     event: E,
     handler: InternalEventMap[E],
@@ -499,7 +503,9 @@ export abstract class BaseContext {
   once(event: string, handler: EventHandler, options?: ListenerOptions): this {
     const bus = this.getBus();
     const wrapped = this.wrapScopedHandler(event, handler, true);
-    bus.once(event, wrapped, options);
+    // `bus.on`, not `bus.once`: a bus-level once listener is removed by the
+    // first emission of any context, before the per-context filter runs.
+    bus.on(event, wrapped, options);
     this.trackHandler(event, handler, wrapped);
     return this;
   }
@@ -664,6 +670,7 @@ export abstract class BaseContext {
       if (ctx !== this) return;
       if (isOnce) {
         this.untrackHandler(event, handler, wrapped);
+        this._bus?.off(event, wrapped);
       }
       return handler(ctx, payload, meta);
     };

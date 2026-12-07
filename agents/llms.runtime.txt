@@ -1,0 +1,57 @@
+# sinwan-engine — runtime
+
+> Source: src/runtime.ts · Import: sinwan-engine (`Runtime`, `RuntimeConfig`) · Types: dist/runtime.d.ts
+
+## Purpose
+
+The request orchestrator behind `Sinwan`: it owns the per-protocol context pools and runs each HTTP request through the pipeline. Plugins receive it in `install(runtime)` to reach the bus, the error handler and the routers.
+
+## API
+
+- `new Runtime(config: RuntimeConfig)` — built by `Sinwan`; `RuntimeConfig` = `{ bus, errorHandler, globalState, httpRouter, internalAssets?, wsRouter?, maxPoolSize? = 1000 }`.
+- Properties: `bus`, `errorHandler`, `errorNormalizer` (getter), `httpRouter`, `internalAssets?`, `wsRouter?`.
+- `runtime.use(plugin)` — calls `plugin.install(runtime)`.
+- `runtime.fetch(req, server?)` — the `Bun.serve` fetch handler; `app.request()` calls it too.
+- `acquireContext(server?)` / `acquireHttpContext`, `acquireWsContext`, `acquireTcpContext`, `acquireUdpContext`, `acquireGrpcContext` — a pooled context, reset; `releaseContext(ctx)` — back to its pool (a second release does nothing). Routers and sinwan-grpc use these; apps normally do not.
+
+## How it works
+
+`fetch`:
+
+1. Takes an `HttpContext` from the pool and sets the request.
+2. If `request:start` has listeners, emits it (async); a listener returning `"STOP"` (or calling `ctx.stop()`) skips routing.
+3. The internal-assets gate (assets and block patterns; nothing is registered unless you configure `internalAssets` or call `app.internalAssets.register()`).
+4. WebSocket upgrade when a WS route matches the exact path and a server is present.
+5. The HTTP router.
+6. Errors from any stage go to `request:error`, then `error` listeners, then the `ErrorHandler` (llms.error-handler.txt).
+7. `finalizeResponse`: a context with no response gets `500 { error: "No response was produced." }`; the `Response` is built (a body/status a `Response` cannot carry becomes `500 { error: "Internal Server Error" }`, logged and reported to `error.onError`); `request:end` fires synchronously with `{ durationMs }` (a throwing listener is logged and reported, the response is unchanged); the context is disposed and pooled. Streaming bodies (stream, iterator, SSE) keep the context until the stream ends.
+
+## Examples
+
+```ts
+// any environment (Bun): a plugin reads the runtime and measures requests
+import { Sinwan, createPlugin, type HttpContext } from "sinwan-engine";
+
+const timings: number[] = [];
+const metrics = createPlugin("metrics", (runtime) => {
+  runtime.bus.on("request:end", (_ctx, payload) => { timings.push(payload.durationMs); });
+});
+const app = await Sinwan.create();
+app.install(metrics);
+app.get("/", (ctx: HttpContext) => ctx.text("ok"));
+await app.request("/");
+await app.request("/missing");
+console.log(timings.length, timings.every((ms) => ms >= 0)); // 2 true
+```
+
+## Pitfalls
+
+- Before 4.0.0: a throwing `request:end` listener failed the whole request (Bun's own 500 page, context not pooled).
+- A handler that returns without responding gives `500 "No response was produced."`; every handler chain must end in a response.
+- Contexts are pooled: do not keep `ctx` after the handler's promise settles (fire-and-forget code that touches `ctx` later may see another request).
+
+## Related
+
+- llms.sinwan.txt — the app that builds it
+- llms.response.txt — building the `Response`
+- llms.event-bus.txt — `request:*` events

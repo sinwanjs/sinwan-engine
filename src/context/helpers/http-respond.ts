@@ -3,36 +3,21 @@ import type { HttpContext } from "../http-context";
 /**
  * Convenience methods for committing common HTTP status-code responses.
  *
- * Each helper calls {@link HttpContext.json} with the appropriate status:
- * - **1xx–2xx** informational/success responses use `{ message: ... }`.
- * - **3xx** redirection responses use `{ message: ... }`.
+ * Each helper commits a response with the appropriate status:
+ * - **2xx** success responses use `{ message: ... }`; `noContent()` and
+ *   `resetContent()` have no body.
+ * - **3xx** redirects (`movedPermanently`, `found`, `seeOther`,
+ *   `temporaryRedirect`, `permanentRedirect`) take the target and set
+ *   `Location` (like {@link HttpContext.redirect}); `notModified()` has no
+ *   body; `multipleChoices` and `useProxy` use `{ message: ... }`.
  * - **4xx–5xx** client/server error responses use `{ error: ... }`.
+ *
+ * There are no 1xx helpers: a handler cannot send an informational response.
  *
  * The helpers are also copied onto every {@link HttpContext} instance, so calling
  * `ctx.ok()` is equivalent to calling `ctx.httpRespond.ok()`.
  */
 export interface HttpRespondApi {
-  /**
-   * Respond with a 100 Continue status.
-   *
-   * **This is NOT flow control.** It sets an HTTP `100 Continue` informational
-   * response on the context (which halts the chain). If you are looking for a
-   * "call next middleware" function, Sinwan does not have one — the engine
-   * advances the chain automatically after each handler returns.
-   *
-   * @param message Optional custom message.
-   */
-  continue(message?: string): void;
-
-  /** Respond with a 101 Switching Protocols status. */
-  switchingProtocols(message?: string): void;
-
-  /** Respond with a 102 Processing status. */
-  processing(message?: string): void;
-
-  /** Respond with a 103 Early Hints status. */
-  earlyHints(message?: string): void;
-
   /** Respond with a 200 OK status. */
   ok(message?: string): void;
 
@@ -45,11 +30,11 @@ export interface HttpRespondApi {
   /** Respond with a 203 Non-Authoritative Information status. */
   nonAuthoritativeInformation(message?: string): void;
 
-  /** Respond with a 204 No Content status. */
-  noContent(message?: string): void;
+  /** Respond with a 204 No Content status (empty body). */
+  noContent(): void;
 
-  /** Respond with a 205 Reset Content status. */
-  resetContent(message?: string): void;
+  /** Respond with a 205 Reset Content status (empty body). */
+  resetContent(): void;
 
   /** Respond with a 206 Partial Content status. */
   partialContent(message?: string): void;
@@ -66,26 +51,26 @@ export interface HttpRespondApi {
   /** Respond with a 300 Multiple Choices status. */
   multipleChoices(message?: string): void;
 
-  /** Respond with a 301 Moved Permanently status. */
-  movedPermanently(message?: string): void;
+  /** Redirect with 301 Moved Permanently: sets `Location` to `location` (resolved against the request URL). */
+  movedPermanently(location: string): void;
 
-  /** Respond with a 302 Found status. */
-  found(message?: string): void;
+  /** Redirect with 302 Found: sets `Location` to `location` (resolved against the request URL). */
+  found(location: string): void;
 
-  /** Respond with a 303 See Other status. */
-  seeOther(message?: string): void;
+  /** Redirect with 303 See Other: sets `Location` to `location` (resolved against the request URL). */
+  seeOther(location: string): void;
 
-  /** Respond with a 304 Not Modified status. */
-  notModified(message?: string): void;
+  /** Respond with a 304 Not Modified status (empty body). */
+  notModified(): void;
 
   /** Respond with a 305 Use Proxy status. */
   useProxy(message?: string): void;
 
-  /** Respond with a 307 Temporary Redirect status. */
-  temporaryRedirect(message?: string): void;
+  /** Redirect with 307 Temporary Redirect: sets `Location` to `location` (resolved against the request URL). */
+  temporaryRedirect(location: string): void;
 
-  /** Respond with a 308 Permanent Redirect status. */
-  permanentRedirect(message?: string): void;
+  /** Redirect with 308 Permanent Redirect: sets `Location` to `location` (resolved against the request URL). */
+  permanentRedirect(location: string): void;
 
   /** Respond with a 400 Bad Request JSON error. */
   badRequest(message?: string): void;
@@ -198,44 +183,6 @@ export interface HttpRespondApi {
  */
 export const httpRespond = (_this: HttpContext): HttpRespondApi => ({
   /**
-   * Respond with a 100 Continue status.
-   *
-   * **This is NOT flow control.** It sets an HTTP `100 Continue` informational
-   * response on the context (which halts the chain). If you are looking for a
-   * "call next middleware" function, Sinwan does not have one — the engine
-   * advances the chain automatically after each handler returns.
-   *
-   * @param message Optional custom message (default: "Continue").
-   */
-  continue(message: string = "Continue"): void {
-    _this.json({ message }, 100);
-  },
-
-  /**
-   * Respond with a 101 Switching Protocols status.
-   * @param message Optional custom message (default: "Switching Protocols").
-   */
-  switchingProtocols(message: string = "Switching Protocols"): void {
-    _this.json({ message }, 101);
-  },
-
-  /**
-   * Respond with a 102 Processing status.
-   * @param message Optional custom message (default: "Processing").
-   */
-  processing(message: string = "Processing"): void {
-    _this.json({ message }, 102);
-  },
-
-  /**
-   * Respond with a 103 Early Hints status.
-   * @param message Optional custom message (default: "Early Hints").
-   */
-  earlyHints(message: string = "Early Hints"): void {
-    _this.json({ message }, 103);
-  },
-
-  /**
    * Respond with a 200 OK status.
    * @param message Optional custom message (default: "OK").
    */
@@ -269,20 +216,14 @@ export const httpRespond = (_this: HttpContext): HttpRespondApi => ({
     _this.json({ message }, 203);
   },
 
-  /**
-   * Respond with a 204 No Content status.
-   * @param message Optional custom message (default: "No Content").
-   */
-  noContent(message: string = "No Content"): void {
-    _this.json({ message }, 204);
+  /** Respond with a 204 No Content status (empty body). */
+  noContent(): void {
+    _this.empty(204);
   },
 
-  /**
-   * Respond with a 205 Reset Content status.
-   * @param message Optional custom message (default: "Reset Content").
-   */
-  resetContent(message: string = "Reset Content"): void {
-    _this.json({ message }, 205);
+  /** Respond with a 205 Reset Content status (empty body). */
+  resetContent(): void {
+    _this.empty(205);
   },
 
   /**
@@ -326,35 +267,32 @@ export const httpRespond = (_this: HttpContext): HttpRespondApi => ({
   },
 
   /**
-   * Respond with a 301 Moved Permanently status.
-   * @param message Optional custom message (default: "Moved Permanently").
+   * Redirect with 301 Moved Permanently.
+   * @param location The target, resolved against the request URL.
    */
-  movedPermanently(message: string = "Moved Permanently"): void {
-    _this.json({ message }, 301);
+  movedPermanently(location: string): void {
+    _this.redirect(location, 301);
   },
 
   /**
-   * Respond with a 302 Found status.
-   * @param message Optional custom message (default: "Found").
+   * Redirect with 302 Found.
+   * @param location The target, resolved against the request URL.
    */
-  found(message: string = "Found"): void {
-    _this.json({ message }, 302);
+  found(location: string): void {
+    _this.redirect(location, 302);
   },
 
   /**
-   * Respond with a 303 See Other status.
-   * @param message Optional custom message (default: "See Other").
+   * Redirect with 303 See Other.
+   * @param location The target, resolved against the request URL.
    */
-  seeOther(message: string = "See Other"): void {
-    _this.json({ message }, 303);
+  seeOther(location: string): void {
+    _this.redirect(location, 303);
   },
 
-  /**
-   * Respond with a 304 Not Modified status.
-   * @param message Optional custom message (default: "Not Modified").
-   */
-  notModified(message: string = "Not Modified"): void {
-    _this.json({ message }, 304);
+  /** Respond with a 304 Not Modified status (empty body). */
+  notModified(): void {
+    _this.empty(304);
   },
 
   /**
@@ -366,19 +304,19 @@ export const httpRespond = (_this: HttpContext): HttpRespondApi => ({
   },
 
   /**
-   * Respond with a 307 Temporary Redirect status.
-   * @param message Optional custom message (default: "Temporary Redirect").
+   * Redirect with 307 Temporary Redirect.
+   * @param location The target, resolved against the request URL.
    */
-  temporaryRedirect(message: string = "Temporary Redirect"): void {
-    _this.json({ message }, 307);
+  temporaryRedirect(location: string): void {
+    _this.redirect(location, 307);
   },
 
   /**
-   * Respond with a 308 Permanent Redirect status.
-   * @param message Optional custom message (default: "Permanent Redirect").
+   * Redirect with 308 Permanent Redirect.
+   * @param location The target, resolved against the request URL.
    */
-  permanentRedirect(message: string = "Permanent Redirect"): void {
-    _this.json({ message }, 308);
+  permanentRedirect(location: string): void {
+    _this.redirect(location, 308);
   },
 
   /**

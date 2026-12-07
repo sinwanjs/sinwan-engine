@@ -275,12 +275,21 @@ describe("HttpContext", () => {
   });
 
   describe("redirectData()", () => {
+    /** Redirect with data from one context, then open the target in a second one. */
+    function followRedirect(data: unknown, keyParam?: string): HttpContext {
+      const global = new Map<string, unknown>();
+      const from = makeCtx({ global });
+      from.setReq(makeReq("http://localhost:3000/old"));
+      from.redirectWith("/new", data, keyParam ? { keyParam } : {});
+      const to = makeCtx({ global });
+      to.setReq(makeReq(from.headers.get("Location") ?? ""));
+      return to;
+    }
+
     test("retrieves and consumes redirect data", () => {
-      ctx.setReq(makeReq("http://localhost:3000/new?redirect=id_abc123"));
-      ctx.setGlobal("id_abc123", { flash: "success" });
-      const data = ctx.redirectData<{ flash: string }>();
-      expect(data).toEqual({ flash: "success" });
-      expect(ctx.getGlobal("id_abc123")).toBeUndefined();
+      const to = followRedirect({ flash: "success" });
+      expect(to.redirectData<{ flash: string }>()).toEqual({ flash: "success" });
+      expect(to.redirectData()).toBeUndefined();
     });
 
     test("returns undefined when no query param", () => {
@@ -295,10 +304,14 @@ describe("HttpContext", () => {
     });
 
     test("custom keyParam", () => {
-      ctx.setReq(makeReq("http://localhost:3000/new?flash=id_abc"));
+      const to = followRedirect({ data: 1 }, "flash");
+      expect(to.redirectData<{ data: number }>("flash")).toEqual({ data: 1 });
+    });
+
+    test("a plain global value with an id_ key is not redirect data", () => {
+      ctx.setReq(makeReq("http://localhost:3000/new?redirect=id_abc"));
       ctx.setGlobal("id_abc", { data: 1 });
-      const data = ctx.redirectData<{ data: number }>("flash");
-      expect(data).toEqual({ data: 1 });
+      expect(ctx.redirectData()).toBeUndefined();
     });
   });
 
@@ -337,32 +350,71 @@ describe("HttpContext", () => {
   // ─── HTTP status helper methods (1xx–5xx) ────────────────
 
   describe("status helpers", () => {
-    const successCases: Array<
-      [string, number, keyof HttpContextType["httpRespond"]]
-    > = [
-      ["continue", 100, "continue"],
-      ["switchingProtocols", 101, "switchingProtocols"],
-      ["processing", 102, "processing"],
-      ["earlyHints", 103, "earlyHints"],
-      ["ok", 200, "ok"],
-      ["created", 201, "created"],
-      ["accepted", 202, "accepted"],
-      ["nonAuthoritativeInformation", 203, "nonAuthoritativeInformation"],
-      ["noContent", 204, "noContent"],
-      ["resetContent", 205, "resetContent"],
-      ["partialContent", 206, "partialContent"],
-      ["multiStatus", 207, "multiStatus"],
-      ["alreadyReported", 208, "alreadyReported"],
-      ["imUsed", 226, "imUsed"],
-      ["multipleChoices", 300, "multipleChoices"],
-      ["movedPermanently", 301, "movedPermanently"],
-      ["found", 302, "found"],
-      ["seeOther", 303, "seeOther"],
-      ["notModified", 304, "notModified"],
-      ["useProxy", 305, "useProxy"],
-      ["temporaryRedirect", 307, "temporaryRedirect"],
-      ["permanentRedirect", 308, "permanentRedirect"],
+    type Helper = (ctx: HttpContext, message?: string) => void;
+    const messageCases: Array<[string, number, Helper]> = [
+      ["ok", 200, (c, m) => c.ok(m)],
+      ["created", 201, (c, m) => c.created(m)],
+      ["accepted", 202, (c, m) => c.accepted(m)],
+      ["nonAuthoritativeInformation", 203, (c, m) => c.nonAuthoritativeInformation(m)],
+      ["partialContent", 206, (c, m) => c.partialContent(m)],
+      ["multiStatus", 207, (c, m) => c.multiStatus(m)],
+      ["alreadyReported", 208, (c, m) => c.alreadyReported(m)],
+      ["imUsed", 226, (c, m) => c.imUsed(m)],
+      ["multipleChoices", 300, (c, m) => c.multipleChoices(m)],
+      ["useProxy", 305, (c, m) => c.useProxy(m)],
     ];
+    const emptyCases: Array<[string, number, (ctx: HttpContext) => void]> = [
+      ["noContent", 204, (c) => c.noContent()],
+      ["resetContent", 205, (c) => c.resetContent()],
+      ["notModified", 304, (c) => c.notModified()],
+    ];
+    const redirectCases: Array<[string, number, (ctx: HttpContext, location: string) => void]> = [
+      ["movedPermanently", 301, (c, l) => c.movedPermanently(l)],
+      ["found", 302, (c, l) => c.found(l)],
+      ["seeOther", 303, (c, l) => c.seeOther(l)],
+      ["temporaryRedirect", 307, (c, l) => c.temporaryRedirect(l)],
+      ["permanentRedirect", 308, (c, l) => c.permanentRedirect(l)],
+    ];
+
+    for (const [name, status, call] of messageCases) {
+      test(`${name}() sets ${status} with default message`, () => {
+        call(ctx);
+        expect(ctx.statusCode).toBe(status);
+        expect(ctx.body).toEqual({ message: expect.any(String) });
+        expect(ctx.hasResponded()).toBe(true);
+      });
+
+      test(`${name}() sets ${status} with custom message`, () => {
+        call(ctx, "custom");
+        expect(ctx.body).toEqual({ message: "custom" });
+      });
+    }
+
+    for (const [name, status, call] of emptyCases) {
+      test(`${name}() sets ${status} with no body and no Content-Type`, () => {
+        call(ctx);
+        expect(ctx.statusCode).toBe(status);
+        expect(ctx.body).toBeNull();
+        expect(ctx.hasResponded()).toBe(true);
+        expect(ctx.headers.get("Content-Type")).toBeNull();
+      });
+    }
+
+    for (const [name, status, call] of redirectCases) {
+      test(`${name}() redirects with ${status} and Location`, () => {
+        ctx.setReq(makeReq("http://localhost:3000/old"));
+        call(ctx, "/new");
+        expect(ctx.statusCode).toBe(status);
+        expect(ctx.headers.get("Location")).toBe("http://localhost:3000/new");
+        expect(ctx.hasResponded()).toBe(true);
+      });
+    }
+
+    test("there are no 1xx helpers", () => {
+      for (const name of ["continue", "switchingProtocols", "processing", "earlyHints"]) {
+        expect(name in ctx.httpRespond).toBe(false);
+      }
+    });
 
     const errorCases: Array<
       [string, number, keyof HttpContextType["httpRespond"]]
@@ -402,20 +454,6 @@ describe("HttpContext", () => {
       ["serviceUnavailable", 503, "serviceUnavailable"],
       ["gatewayTimeout", 504, "gatewayTimeout"],
     ];
-
-    for (const [name, status, method] of successCases) {
-      test(`${name}() sets ${status} with default message`, () => {
-        (ctx.httpRespond[method] as (m?: string) => void)();
-        expect(ctx.statusCode).toBe(status);
-        expect(ctx.body).toEqual({ message: expect.any(String) });
-        expect(ctx.hasResponded()).toBe(true);
-      });
-
-      test(`${name}() sets ${status} with custom message`, () => {
-        (ctx.httpRespond[method] as (m?: string) => void)("custom");
-        expect(ctx.body).toEqual({ message: "custom" });
-      });
-    }
 
     for (const [name, status, method] of errorCases) {
       test(`${name}() sets ${status} with default error message`, () => {

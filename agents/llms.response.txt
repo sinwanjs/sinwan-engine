@@ -1,0 +1,44 @@
+# sinwan-engine — response
+
+> Source: src/response.ts · Import: internal (used by the runtime) · Types: dist/response.d.ts
+
+## Purpose
+
+Builds the Web `Response` from a finished `HttpContext`: status, headers (only allocated when set), `Set-Cookie` from cookie changes, and the body in the form Bun streams best.
+
+## API
+
+Internal. `buildResponse(ctx: HttpContext): Response`:
+- applies pending cookie changes (`ctx.cookies.set/delete`) as `Set-Cookie` headers and emits `cookie:set`;
+- a string body → `new Response(body)`; `null` → an empty body;
+- `ReadableStream`, `ArrayBuffer`, typed arrays, `Blob`/`Bun.file`, async iterables → passed to Bun as is;
+- any other value (what `ctx.json(...)` stores) → `Response.json(value)`.
+
+## How it works
+
+Called by the runtime's `finalizeResponse` after the chain and error handling (llms.runtime.txt). A status that a `Response` cannot carry (below 200 except 101, or above 599) makes it throw.
+
+## Examples
+
+```ts
+// any environment (Bun): what the builder produces for each response kind
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.get("/json", (ctx) => ctx.json({ ok: true }));
+app.get("/bytes", (ctx) => ctx.buffer(new Uint8Array([1, 2, 3])));
+app.get("/cookie", (ctx) => { ctx.cookies.set("theme", "dark", { path: "/" }); ctx.text("set"); });
+const json = await app.request("/json");
+console.log(json.headers.get("content-type"), await json.text()); // application/json {"ok":true}
+console.log((await (await app.request("/bytes")).arrayBuffer()).byteLength); // 3
+console.log((await app.request("/cookie")).headers.get("set-cookie")); // theme=dark; Path=/; SameSite=Lax
+```
+
+## Pitfalls
+
+- A body or status a `Response` cannot carry (e.g. `ctx.json(x, 99)`) makes `buildResponse` throw; the runtime then answers `500 { error: "Internal Server Error" }` and reports the error (llms.runtime.txt).
+
+## Related
+
+- llms.runtime.txt — when it runs
+- context/llms.http-context.txt — the response methods

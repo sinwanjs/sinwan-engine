@@ -24,6 +24,9 @@ export enum LifecycleState {
   DESTROYED = "destroyed",
 }
 
+/** A lifecycle state as its string value: `"idle" | "init" | "ready" | "shutdown" | "destroyed"`. */
+export type LifecycleStateName = `${LifecycleState}`;
+
 export type LifecycleEvent = "init" | "ready" | "shutdown" | "destroy";
 
 // ─── Event System ───────────────────────────────────────────
@@ -158,6 +161,13 @@ export interface InternalEventPayloads {
   "cookie:set": { headers: string[] };
   "body:parsed": { kind: "json" | "form" | "text" };
   "body:parse:error": { error: unknown };
+  "file:saved": {
+    field: string;
+    dest: string;
+    size: number;
+    name: string;
+    type: string;
+  };
   "context:stop": undefined;
   "context:dispose": undefined;
   "ws:open": { path: string };

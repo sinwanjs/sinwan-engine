@@ -1,0 +1,48 @@
+# sinwan-engine — routers/udp-router
+
+> Source: src/routers/udp-router.ts · Import: sinwan-engine (`UDPRouter`, `UDPRouteConfig`, `UDPListenOptions`, `UDPConnectOptions`, `UDPHook`, `UDPDataHook`, `UDPErrorHook`, `SinwanUDPSocket`) · Types: dist/routers/udp-router.d.ts
+
+## Purpose
+
+UDP sockets on `Bun.udpSocket` with the app's contexts, events and error hook: `app.udp(name, hooks)` then `app.listenUDP(name, { port })`, or `app.connectUDP(name, { hostname, port })` for a connected client.
+
+## API
+
+- `app.udp(name, config: UDPRouteConfig)` — `{ open?: UDPHook, data?: UDPDataHook (ctx, data: Buffer, port, addr), drain?, error?: UDPErrorHook (ctx, error), close? }`.
+- `app.listenUDP(name, options: UDPListenOptions)` → `SinwanUDPSocket` (`{ hostname? = "127.0.0.1", port?, data? }`); `open` runs right after binding.
+- `app.connectUDP(name, options: UDPConnectOptions)` (`{ hostname, port, data? }`) → a socket connected to one peer.
+- `SinwanUDPSocket<T>` — Bun's socket plus `data: { name, data }`, `send`, `sendMany`, `address`, `close()`.
+- `UDPRouter` (internal to the app): `udp`, `hasRoutes`, `listen`, `connect`, `stop(runtime)` (runs `close` hooks, closes sockets).
+
+## How it works
+
+Each datagram or event takes a pooled `UdpContext`, emits `udp:<event>` on the bus, runs the hook, releases the context. Hook errors go to `error.onError` and are logged as `[sinwan:udp] …`.
+
+## Examples
+
+```ts
+// any environment (Bun): server and connected client both managed by the app
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+const got: string[] = [];
+app.udp("metrics", { data(_ctx, data) { got.push(String(data)); } });
+app.udp("metrics-client", {});
+const server = await app.listenUDP("metrics", { port: 0 }); // 127.0.0.1
+const client = await app.connectUDP("metrics-client", { hostname: "127.0.0.1", port: server.address.port });
+client.send("cpu=0.4");
+await Bun.sleep(30);
+console.log(got); // [ "cpu=0.4" ]
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `listenUDP` is local only by default; pass `hostname: "0.0.0.0"` to receive from other machines.
+- Before 4.0.0: `listenUDP` bound `0.0.0.0` (every interface) by default.
+- `connectUDP` needs a registered route name (`app.udp(name, {})`) even for a client without hooks.
+- UDP has no delivery or order guarantee; `close` hooks run while the socket is being closed (sending from them fails).
+
+## Related
+
+- context/llms.udp-context.txt — `sendUDP`, multicast

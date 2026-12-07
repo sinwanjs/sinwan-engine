@@ -80,7 +80,8 @@ export class UDPRouter {
     let socketRef: SinwanUDPSocket<T>;
 
     const socket = await Bun.udpSocket({
-      hostname: options.hostname ?? "0.0.0.0",
+      // Local only by default (like TCP); "localhost" would bind ::1 on Bun.
+      hostname: options.hostname ?? "127.0.0.1",
       ...(options.port !== undefined ? { port: options.port } : {}),
       socket: {
         data: (s, buf, port, addr) => {

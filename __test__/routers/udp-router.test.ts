@@ -126,7 +126,7 @@ describe("UDPRouter", () => {
       router.udp("svc", { open: () => {} });
       const runtime = createRuntime();
       await router.listen(runtime, "svc", {});
-      expect(capturedOptions?.hostname).toBe("0.0.0.0");
+      expect(capturedOptions?.hostname).toBe("127.0.0.1"); // local only by default (4.0.0)
       expect(capturedOptions?.port).toBeUndefined();
     });
 
@@ -147,7 +147,7 @@ describe("UDPRouter", () => {
       router.udp("svc", { open: () => {} });
       const runtime = createRuntime();
       await router.listen(runtime, "svc", { port: 9090 });
-      expect(capturedOptions?.hostname).toBe("0.0.0.0");
+      expect(capturedOptions?.hostname).toBe("127.0.0.1"); // local only by default (4.0.0)
       expect(capturedOptions?.port).toBe(9090);
     });
 

@@ -1,0 +1,49 @@
+# sinwan-engine — index
+
+> Source: src/index.ts · Import: sinwan-engine · Types: dist/index.d.ts
+
+## Purpose
+
+The package entry: everything an app imports from `sinwan-engine`, grouped by the doc that explains it.
+
+## API
+
+- **App** (llms.sinwan.txt): `Sinwan`, `SinwanOptions`.
+- **Runtime** (llms.runtime.txt): `Runtime`, `RuntimeConfig`.
+- **Lifecycle** (llms.lifecycle-manager.txt): `LifecycleManager`, `LifecyclePayloads`, `LifecycleEventName`; `LifecycleState` (enum), `LifecycleStateName`, `LifecycleEvent` (llms.types.txt).
+- **Events** (llms.event-bus.txt, llms.types.txt): `EventBus`, `EventBusOptions`, `EventHandler`, `EventMap`, `EventSource`, `EventMeta`, `EmitOptions`, `EmitResult`, `ListenerOptions`, `EventTraceEntry`, `EventTraceOptions`, `InternalEventPayloads`, `InternalEventMap`.
+- **Errors** (llms.error-handler.txt, llms.error-normalizer.txt): `ErrorHandler`, `ErrorHandlerOptions`, `ErrorHook`, `ErrorResponseType`, `ErrorResponseFormatter`, `ErrorNormalizer`, `ErrorNormalizerOptions`, `ErrorPayload`.
+- **Contexts** (context/*): `BaseContext`, `ContextProtocol`, `ContextOptions`, `HttpContext`, `WsContext`, `WSSData`, `TcpContext`, `TCPData`, `UdpContext`, `UDPData`, `GrpcContext`, `GRPCData`.
+- **HTTP** (routers/llms.http-router.txt, context/llms.http-context.txt): `HTTPRouter`, `RouteHandler`, `Request`, `ResponseKind`, `SSEOptions`, `SSEController`, `SaveFileOptions`.
+- **CORS** (middleware/llms.cors.txt): `cors`, `CorsOptions`, `CorsOptionsDelegate`, `OriginOption`, `OriginDelegate`, `StaticOrigin`.
+- **Internal assets** (llms.internal-assets.txt): `InternalAssets`, `InternalAssetsOptions`, `AssetHandler`, `AssetEntry`.
+- **Modules and plugins** (llms.modules.txt): `createPlugin`, `createHttpModule`, `createWSModule`, `createTCPModule`, `createUDPModule`, `createGRPCModule`, `PluginConfig`, `Plugin`, `SinwanModule`, `HTTPModule`, `HTTPModuleConfig`, `HTTPRouterFluent`, `WSModule`, `WSModuleConfig`, `TCPModule`, `TCPModuleConfig`, `UDPModule`, `UDPModuleConfig`, `GRPCModule`, `GRPCModuleConfig`.
+- **WebSocket** (routers/llms.ws-router.txt): `WSRouter`, `WSRouteConfig`, `WSOptions`, `Compressor`, `WSUpgradeHandler`, `WSHook`, `WSMessageHook`, `WSCloseHook`, `WSErrorHook`, `WSPingPongHook`.
+- **TCP** (routers/llms.tcp-router.txt): `TCPRouter`, `TCPClientConfig`, `TCPConnectOptions`, `TCPCloseHook`, `TCPDataHook`, `TCPErrorHook`, `TCPHook`, `TCPListenOptions`, `TCPRouteConfig`.
+- **UDP** (routers/llms.udp-router.txt): `UDPRouter`, `UDPConnectOptions`, `UDPListenOptions`, `UDPRouteConfig`, `UDPHook`, `UDPDataHook`, `UDPErrorHook`, `SinwanUDPSocket`.
+- **gRPC** (context/helpers/llms.grpc-provider.txt): `GRPCProvider`, `registerGRPCProvider`, `getGRPCProvider`, `hasGRPCProvider`, `GRPCCallPayload`.
+
+## How it works
+
+A barrel of `export { … } from "./…"` lines; the bundle is one file (`dist/index.js`).
+
+## Examples
+
+```ts
+// any environment (Bun): the whole surface comes from one import
+import { Sinwan, cors, createHttpModule } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.use(cors());
+app.register(createHttpModule({ prefix: "/api", routes: (r) => r.get("/ping", (ctx) => ctx.text("pong")) }));
+const res = await app.request("/api/ping");
+console.log(res.status, await res.text(), res.headers.get("access-control-allow-origin")); // 200 pong *
+```
+
+## Pitfalls
+
+- Internal helpers (`buildResponse`, `httpRespond`, `HTTP_STATUS_LABELS`, `resetGRPCProvider`) are not exported.
+
+## Related
+
+- llms.txt — rules and the doc list

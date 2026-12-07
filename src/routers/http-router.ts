@@ -45,6 +45,29 @@ interface RadixNode {
   handlers: Partial<Record<HttpMethod, RouteHandler[]>>;
 }
 
+/** Handlers created by `HTTPRouter.static()`: a chain ending in one answers 404 on a miss. */
+const staticFileHandlers = new WeakSet<RouteHandler>();
+
+/** Decode a path segment for `ctx.params`; a malformed escape keeps the raw segment. */
+function decodeSegment(segment: string): string {
+  if (segment.indexOf("%") === -1) return segment;
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+/** `ctx.skip()` after the chain halted has no effect: say so outside production. */
+function warnIgnoredSkip(ctx: HttpContext): void {
+  ctx.clearSkip();
+  if (process.env.NODE_ENV !== "production") {
+    console.warn(
+      "[sinwan] ctx.skip() was called but the chain already halted (responded/stopped/responded-early). The skip has no effect.",
+    );
+  }
+}
+
 function createRadixNode(prefix: string): RadixNode {
   return {
     prefix,
@@ -72,13 +95,14 @@ function addHandlers(
   node: RadixNode,
   method: HttpMethod,
   handlers: RouteHandler[],
+  path: string,
 ): void {
-  const current = node.handlers[method];
-  if (current) {
-    node.handlers[method] = [...current, ...handlers];
-  } else {
-    node.handlers[method] = handlers;
+  if (node.handlers[method]) {
+    throw new Error(
+      `[sinwan] Duplicate route: ${method} "${path}" is already registered. Use a different path or remove the duplicate registration.`,
+    );
   }
+  node.handlers[method] = handlers;
 }
 
 function getHandlers(
@@ -147,7 +171,7 @@ function radixInsert(
   handlers: RouteHandler[],
 ): void {
   if (depth === segments.length) {
-    addHandlers(root, method, handlers);
+    addHandlers(root, method, handlers, `/${segments.join("/")}`);
     return;
   }
 
@@ -166,7 +190,7 @@ function radixInsert(
       wildcardChild = createRadixNode("*");
       root.children.push(wildcardChild);
     }
-    addHandlers(wildcardChild, method, handlers);
+    addHandlers(wildcardChild, method, handlers, `/${segments.join("/")}`);
     return;
   }
 
@@ -236,7 +260,7 @@ function radixSearch(
   for (const child of node.children) {
     if (!child.isParam) continue;
 
-    params[child.paramName] = seg;
+    params[child.paramName] = decodeSegment(seg);
     const found = radixSearch(child, segments, depth + 1, method, params);
     if (found) return found;
     delete params[child.paramName];
@@ -374,7 +398,8 @@ export class HTTPRouter {
 
   /**
    * Serve static files from a directory.
-   * Only responds if the file exists on disk, allowing fall-through.
+   * Only responds if the file exists on disk: a miss falls through to a
+   * matching `all()` route (an SPA fallback), else answers the router's 404.
    *
    * Security: Uses path.relative() to detect ALL traversal attempts including
    * URL-encoded sequences, double encoding, and mixed encoding attacks.
@@ -429,6 +454,7 @@ export class HTTPRouter {
         ctx.file(filePath);
       }
     };
+    staticFileHandlers.add(handler);
     this.get(cleanPrefix + "/*", handler);
   }
 
@@ -688,12 +714,7 @@ export class HTTPRouter {
       await firstResult;
       if (ctx.isFailed()) throw ctx.failError;
       if (ctx.hasResponded() || ctx.isStopped() || ctx.isRespondEarly()) {
-        if (ctx.isSkipped()) {
-          ctx.clearSkip();
-          throw new Error(
-            "[sinwan] ctx.skip() was called but the chain already halted (responded/stopped/responded-early). The skip has no effect.",
-          );
-        }
+        if (ctx.isSkipped()) warnIgnoredSkip(ctx);
         return;
       }
       if (ctx.isSkipped()) {
@@ -705,12 +726,7 @@ export class HTTPRouter {
         if (h) await h(ctx);
         if (ctx.isFailed()) throw ctx.failError;
         if (ctx.hasResponded() || ctx.isStopped() || ctx.isRespondEarly()) {
-          if (ctx.isSkipped()) {
-            ctx.clearSkip();
-            throw new Error(
-              "[sinwan] ctx.skip() was called but the chain already halted (responded/stopped/responded-early). The skip has no effect.",
-            );
-          }
+          if (ctx.isSkipped()) warnIgnoredSkip(ctx);
           return;
         }
         if (ctx.isSkipped()) {
@@ -751,12 +767,7 @@ export class HTTPRouter {
         throw ctx.failError;
       }
       if (ctx.hasResponded() || ctx.isStopped() || ctx.isRespondEarly()) {
-        if (ctx.isSkipped()) {
-          ctx.clearSkip();
-          throw new Error(
-            "[sinwan] ctx.skip() was called but the chain already halted (responded/stopped/responded-early). The skip has no effect.",
-          );
-        }
+        if (ctx.isSkipped()) warnIgnoredSkip(ctx);
         return;
       }
       if (ctx.isSkipped()) {
@@ -815,10 +826,25 @@ export class HTTPRouter {
 
     if (match.source === "specific") {
       const allMatch = this.resolveAll(pathname);
-      if (!allMatch) return;
+      if (!allMatch) {
+        HTTPRouter.respondStaticMiss(ctx, match.handlers, pathname);
+        return;
+      }
 
       ctx.params = allMatch.params;
       return HTTPRouter.runChain(ctx, allMatch.handlers, onError);
+    }
+  }
+
+  /** A static-file chain that found no file (and no `all` fallback): the normal 404. */
+  private static respondStaticMiss(
+    ctx: HttpContext,
+    handlers: RouteHandler[],
+    pathname: string,
+  ): void {
+    const last = handlers[handlers.length - 1];
+    if (last && staticFileHandlers.has(last) && !ctx.hasResponded()) {
+      HTTPRouter.respondUnmatched(ctx, null, pathname);
     }
   }
 
@@ -866,6 +892,8 @@ export class HTTPRouter {
       if (allMatch) {
         ctx.params = allMatch.params;
         await HTTPRouter.runChain(ctx, allMatch.handlers, onError);
+      } else {
+        HTTPRouter.respondStaticMiss(ctx, match.handlers, pathname);
       }
     }
   }

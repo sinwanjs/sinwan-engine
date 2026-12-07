@@ -1,0 +1,50 @@
+# sinwan-engine — context/helpers/grpc-provider
+
+> Source: src/context/helpers/grpc-provider.ts · Import: sinwan-engine (`GRPCProvider`, `registerGRPCProvider`, `getGRPCProvider`, `hasGRPCProvider`) · Types: dist/context/helpers/grpc-provider.d.ts
+
+## Purpose
+
+gRPC without bundling `@grpc/grpc-js` into every app: the engine defines a provider contract and calls it from `app.grpc`, `app.listenGRPC`, `app.connectGRPC`, `createGRPCModule` and `app.stop`. sinwan-grpc implements it, registers it, and adds typed overloads to `Sinwan`.
+
+## API
+
+- `GRPCProvider` — `{ registerService(name, config), listen(runtime, options?) | listen(runtime, name, options?) → Promise<handle with stop()>, connect(config), stop(): Promise<void> }`.
+- `registerGRPCProvider(provider)` — one provider per process (the last one wins).
+- `getGRPCProvider()` — throws `No gRPC provider registered. …` when none.
+- `hasGRPCProvider()`; `resetGRPCProvider()` (internal: tests, hot reload).
+
+## How it works
+
+A module-level variable holds the provider. `app.listenGRPC` moves the lifecycle to `ready` (when it is the first listener) and stops the returned handle at `shutdown`.
+
+## Examples
+
+```ts
+// any environment (Bun): a fake provider shows what the app calls
+import { Sinwan, createGRPCModule, registerGRPCProvider, hasGRPCProvider, type GRPCProvider } from "sinwan-engine";
+
+const calls: string[] = [];
+const fake: GRPCProvider = {
+  registerService: (name) => { calls.push(`register ${name}`); },
+  listen: async () => { calls.push("listen"); return { stop: () => { calls.push("handle stop"); } }; },
+  connect: () => ({}),
+  stop: async () => { calls.push("provider stop"); },
+};
+console.log(hasGRPCProvider()); // false
+registerGRPCProvider(fake);
+const app = await Sinwan.create();
+app.register(createGRPCModule({ name: "todos", config: { proto: "todos.proto" } }));
+await app.listenGRPC();
+await app.stop();
+console.log(calls); // [ "register todos", "listen", "handle stop", "provider stop" ]
+```
+
+## Pitfalls
+
+- Use sinwan-grpc: `app.register(sinwanGRPC)` (or `registerSinwanGRPC()`), as the `No gRPC provider registered` error says.
+- Without sinwan-grpc, `app.grpc(name, config)` and `app.listenGRPC(options)` are typed with `never` parameters: they are only callable with sinwan-grpc's overloads.
+
+## Related
+
+- context/llms.grpc-context.txt — the per-call context
+- node_modules/sinwan-grpc/agents/llms.txt — the provider (when documented)

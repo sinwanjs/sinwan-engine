@@ -1,0 +1,58 @@
+# sinwan-engine — error-handler
+
+> Source: src/error-handler.ts · Import: sinwan-engine (`ErrorHandler`, `ErrorHandlerOptions`, `ErrorHook`, `ErrorResponseType`, `ErrorResponseFormatter`) · Types: dist/error-handler.d.ts
+
+## Purpose
+
+Turns errors thrown in HTTP handlers (and `ctx.fail(error)`, `ctx.catch(error)`) into a response: JSON `{ error, stack? }` by default, an HTML error page, or your own body and status through `formatResponse`. Configured with `Sinwan.create({ error: { … } })`.
+
+## API
+
+- `ErrorHandlerOptions` = `ErrorNormalizerOptions` (`onError`, `includeStackInDev`) + `{ responseType?: ErrorResponseType = "json" | "html", formatResponse?: ErrorResponseFormatter }`.
+- `ErrorResponseFormatter` = `(payload, ctx, error) => { body, type?, status? }` — `payload` is the normalized (and in production masked) payload, `error` the raw thrown value. `status` defaults to `payload.statusCode ?? 500`; a string `body` with type `json` is parsed as JSON (or sent as `{ error: body }`).
+- `new ErrorHandler(options?)`; `handle(error, ctx, showMessageInProduction = false)` — normalize, report to `onError`, then respond unless the context already responded; `normalizer` — the `ErrorNormalizer`.
+- `HTTP_STATUS_LABELS` — status code → reason phrase, used by the HTML page (internal, not exported from the package).
+- `ErrorHook` is re-exported from llms.error-normalizer.txt.
+
+## How it works
+
+The runtime emits `request:error` and `error` on the bus first, then calls `handle`. Errors after a response was set are reported to `onError` but do not change the response.
+
+## Examples
+
+```ts
+// any environment (Bun): map your own error class to a status, in production too
+import { Sinwan } from "sinwan-engine";
+
+class ValidationError extends Error {
+  constructor(readonly fields: string[]) { super("invalid"); }
+}
+const logged: string[] = [];
+const app = await Sinwan.create({
+  error: {
+    onError: (error) => { logged.push(error instanceof Error ? error.message : String(error)); },
+    formatResponse: (payload, _ctx, error) =>
+      error instanceof ValidationError
+        ? { body: { error: "validation", fields: error.fields }, status: 422 }
+        : { body: { error: payload.message } },
+  },
+});
+app.post("/signup", () => { throw new ValidationError(["email"]); });
+app.get("/crash", () => { throw new Error("db password wrong"); });
+process.env.NODE_ENV = "production";
+const invalid = await app.request("/signup", { method: "POST" });
+console.log(invalid.status, JSON.stringify(await invalid.json())); // 422 {"error":"validation","fields":["email"]}
+const crash = await app.request("/crash");
+console.log(crash.status, JSON.stringify(await crash.json()), logged); // 500 {"error":"Internal Server Error"} [ "invalid", "db password wrong" ]
+```
+
+## Pitfalls
+
+- In production, messages of errors without a 4xx `statusCode` are masked (llms.error-normalizer.txt); `formatResponse` maps your own error classes, as above.
+- `responseType: "html"` serves a full HTML page (with the stack outside production); use it for browser-facing apps only.
+- Inside a handler, prefer `throw` (or `await ctx.catch(error)` in a `try/catch`); there is no `next(error)`.
+
+## Related
+
+- llms.error-normalizer.txt — masking rules
+- context/llms.http-context.txt — `ctx.catch`, `ctx.fail`

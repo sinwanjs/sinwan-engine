@@ -1,0 +1,52 @@
+# sinwan-engine — lifecycle-manager
+
+> Source: src/lifecycle-manager.ts · Import: sinwan-engine (`LifecycleManager`, `LifecyclePayloads`, `LifecycleEventName`) · Types: dist/lifecycle-manager.d.ts
+
+## Purpose
+
+The app's phases, with guarded transitions and awaited listeners: `idle → init → ready → shutdown → destroyed`. Use it to open resources at `init` (databases, config), announce at `ready`, stop work at `shutdown` and close everything at `destroy`.
+
+## API
+
+`app.lifecycle` is a `LifecycleManager`.
+
+- `on(event, handler)`, `once(event, handler)`, `off(event, handler)` — `event`: `LifecycleEventName` = `"init" | "ready" | "shutdown" | "destroy"`; handlers may be async and are awaited **one after another**, in registration order.
+- `LifecyclePayloads`: `init: { options }`, `ready: { port, server?, protocol? }` (`"http" | "ws" | "grpc" | "tcp" | "udp"`), `shutdown: undefined`, `destroy: undefined`.
+- Transitions: `init(payload?)` (from idle), `ready(payload?)` (from init), `shutdown()` (from init or ready), `destroy()` (from shutdown). Any other transition throws `[Lifecycle] Cannot transition to "x" from "y"`. The state changes before the listeners run.
+- `getState(): LifecycleState`, `is(state)`, `can(target)`, `assert(...allowed)` — states as `LifecycleState.READY` (a string enum exported by the package) or as names (`LifecycleStateName`: `"idle" | "init" | "ready" | "shutdown" | "destroyed"`).
+
+`Sinwan.create()` calls `init`, the first `listen*()` calls `ready`, `app.stop()` calls `shutdown` and `destroy`.
+
+## How it works
+
+A private Node `EventEmitter` stores the listeners; `emit` awaits each listener in turn, so a slow `init` listener delays `Sinwan.create()`, and a throwing one rejects it.
+
+## Examples
+
+```ts
+// any environment (Bun): phases with async listeners
+import { LifecycleState, Sinwan } from "sinwan-engine";
+
+const app = new Sinwan();
+const log: string[] = [];
+app.lifecycle.on("init", async () => { await Bun.sleep(5); log.push("db connected"); });
+app.lifecycle.on("ready", ({ port }) => { log.push(`ready on ${port === 0 ? "a free port" : port}`); });
+app.lifecycle.on("destroy", () => { log.push("db closed"); });
+await app.lifecycle.init({ options: {} });
+app.get("/", (ctx) => ctx.text("hi"));
+await app.listen(0);
+await app.stop(true);
+console.log(log); // [ "db connected", "ready on a free port", "db closed" ]
+console.log(app.lifecycle.getState(), app.lifecycle.is("destroyed"), app.lifecycle.can(LifecycleState.INIT)); // destroyed true false
+```
+
+## Pitfalls
+
+- Register `init` listeners before `init` runs: with `Sinwan.create()`, init has already happened when you get the app. Do setup after `create()` or use `new Sinwan()` + `lifecycle.init()` as above.
+- Nothing listens to `SIGTERM`/`SIGINT`: write `process.on("SIGTERM", () => void app.stop())` (`app.stop()` also stops the servers; `lifecycle.shutdown()` alone does not).
+- Before 4.0.0: `LifecycleState` was exported as a type only and `is("ready")` did not type-check; `can("shutdown")` was `false` in `init`; the comments said shutdown fires on SIGTERM.
+
+## Related
+
+- llms.sinwan.txt — who calls the transitions
+- llms.types.txt — `LifecycleState`

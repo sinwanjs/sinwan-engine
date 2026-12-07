@@ -47,7 +47,7 @@ export function getGRPCProvider(): GRPCProvider {
   if (!grpcProvider) {
     throw new Error(
       "No gRPC provider registered. Install sinwan-grpc and call " +
-        "registerSinwanGRPC(app) to enable gRPC support.",
+        "app.register(sinwanGRPC) (or registerSinwanGRPC()) to enable gRPC support.",
     );
   }
   return grpcProvider;

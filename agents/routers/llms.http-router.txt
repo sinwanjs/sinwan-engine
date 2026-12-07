@@ -1,0 +1,90 @@
+# sinwan-engine — routers/http-router
+
+> Source: src/routers/http-router.ts · Import: sinwan-engine (`HTTPRouter`, `RouteHandler`) · Types: dist/routers/http-router.d.ts
+
+## Purpose
+
+The HTTP router behind `app.get(...)` and modules: static paths, `:params`, `*` wildcards, per-method tables, an `all` fallback, `HEAD` → `GET`, automatic `404`/`405` (with `Allow`), handler chains with middleware, groups, mounting and static files.
+
+## API
+
+- `RouteHandler` = `(ctx: HttpContext) => void | Promise<void>`.
+- `new HTTPRouter()` (apps use `app.*`; `createHttpModule` routes and `mount(prefix, router)` use routers):
+  - `get | post | put | patch | delete | options | head | query | all(path, ...handlers)`;
+  - `use(...handlers)` — middleware copied into the routes registered after it; it also runs for unmatched requests before the 404/405;
+  - `group(prefix, callback(router))`, `mount(prefix, router)` (the child routes are copied in at that moment), `static(prefix, root)`;
+  - `getRoutes()`, `getMiddlewares()`, `resolve(method, pathname)`, `handle(ctx, onError?)` (used by the runtime).
+- Paths: `/users`, `/users/:id`, `/files/*` (`ctx.params._wildcard` = the rest, with a leading `/`). A trailing slash is ignored on both sides.
+
+## How it works
+
+- Resolution order for a request: the method's static table, the method's radix tree (static segments before params before `*`), for `HEAD` the same on `GET`, then `all` routes. No match: `405` with `Allow` if another method has the path, else `404 { error: "Not Found", path }`.
+- The chain runs handler after handler until one responds, calls `ctx.stop()`/`ctx.respond()`, `ctx.skip(n)` skips the next n, `ctx.fail(e)`/`throw` goes to the error handler. A specific-method chain that ends without a response continues with a matching `all` route.
+- Registering the same path twice for one method (static, param or wildcard; or twice with `all`) throws `Duplicate route`.
+- Named params are URL-decoded (a malformed escape stays raw); `_wildcard` is raw.
+- `static(prefix, root)`: a missing file (or a rejected path) falls through to a matching `all` route, else answers the router's `404`.
+
+## Examples
+
+```ts
+// any environment (Bun): params, wildcard, 405, all fallback
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.get("/users/:id", (ctx) => ctx.json({ id: ctx.params.id }));
+app.get("/users/me", (ctx) => ctx.json({ id: "me (static wins)" }));
+app.get("/files/*", (ctx) => ctx.text(`file ${ctx.params._wildcard}`));
+app.all("/health", (ctx) => ctx.text(`ok ${ctx.req.method}`));
+const text = async (path: string, init?: RequestInit) => { const r = await app.request(path, init); return `${r.status} ${await r.text()}`; };
+console.log(await text("/users/7"), "|", await text("/users/me/")); // 200 {"id":"7"} | 200 {"id":"me (static wins)"}
+console.log(await text("/files/a/b.txt"), "|", await text("/health", { method: "DELETE" })); // 200 file /a/b.txt | 200 ok DELETE
+const notAllowed = await app.request("/users/7", { method: "POST" });
+console.log(notAllowed.status, notAllowed.headers.get("allow")); // 405 GET
+```
+
+```ts
+// any environment (Bun): a standalone router with a group and middleware
+import { HTTPRouter } from "sinwan-engine";
+
+const router = new HTTPRouter();
+router.use((ctx) => { ctx.setHeader("X-Admin", "1"); });
+router.group("/admin", (admin) => {
+  admin.get("/stats", (ctx) => ctx.json({ users: 2 }));
+  admin.get("/", (ctx) => ctx.text("admin home"));
+});
+console.log(router.getRoutes().map((route) => `${route.method} ${route.path} (${route.handlers.length} handlers)`));
+// [ "GET /admin/stats (2 handlers)", "GET /admin (2 handlers)" ]
+const match = router.resolve("GET", "/admin/stats");
+console.log(match?.type, router.resolve("POST", "/admin/stats")?.type, router.resolve("GET", "/nope")); // match method-not-allowed null
+```
+
+```ts
+// any environment (Bun): static files with an SPA fallback, and a plain 404 without one
+import { Sinwan } from "sinwan-engine";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const dir = mkdtempSync(join(tmpdir(), "public-"));
+writeFileSync(join(dir, "app.js"), "console.log(1)");
+const spa = await Sinwan.create();
+spa.static("/", dir);
+spa.all("/*", (ctx) => ctx.html("<div id=app></div>"));
+const plain = await Sinwan.create();
+plain.static("/assets", dir);
+console.log((await spa.request("/app.js")).status, await (await spa.request("/settings")).text()); // 200 <div id=app></div>
+console.log((await plain.request("/assets/missing.js")).status); // 404
+```
+
+## Pitfalls
+
+- An SPA fallback is an `all` route: `app.static("/", "./dist")` then `app.all("/*", serveIndex)` (a second `get("/*")` would be a duplicate).
+- Middleware is copied at registration: `app.use()` after a route does not apply to it; `mount()` copies the child's routes as they are at that moment.
+- `Allow` on a 405 lists registered methods only; `HEAD` (served from `GET`) is not listed.
+- Before 4.0.0: a missing static file answered `500 "No response was produced."`; a duplicate param/wildcard route silently merged its handlers; params were raw.
+
+## Related
+
+- llms.sinwan.txt — `app.get`, `app.use`, `app.static`
+- llms.modules.txt — `createHttpModule`
+- context/llms.http-context.txt — the handler's `ctx`

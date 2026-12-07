@@ -1,0 +1,52 @@
+# sinwan-engine — context/helpers/http-respond
+
+> Source: src/context/helpers/http-respond.ts · Import: internal (the helpers are methods of `HttpContext`) · Types: dist/context/helpers/http-respond.d.ts
+
+## Purpose
+
+One-line responses for common statuses: `ctx.notFound("Todo not found")`, `ctx.created()`, `ctx.unauthorized()`, `ctx.found("/login")`, `ctx.noContent()`.
+
+## API
+
+`HttpRespondApi` (internal type; the methods exist on every `HttpContext` and on `ctx.httpRespond`), `httpRespond(ctx)` (internal factory).
+
+- `{ message }` (optional `message`, default the reason phrase): `ok` (200), `created`, `accepted`, `nonAuthoritativeInformation`, `partialContent`, `multiStatus`, `alreadyReported`, `imUsed` (226), `multipleChoices` (300), `useProxy` (305).
+- No body (`ctx.empty(status)`): `noContent()` (204), `resetContent()` (205), `notModified()` (304).
+- Redirects (`ctx.redirect(location, status)`, sets `Location`): `movedPermanently(location)` (301), `found(location)` (302), `seeOther(location)` (303), `temporaryRedirect(location)` (307), `permanentRedirect(location)` (308).
+- `{ error: message }` (optional `message`): `badRequest` (400), `unauthorized`, `paymentRequired`, `forbidden`, `notFound`, `methodNotAllowed`, `notAcceptable`, `proxyAuthenticationRequired`, `requestTimeout`, `conflict`, `gone`, `lengthRequired`, `preconditionFailed`, `payloadTooLarge`, `uriTooLong`, `unsupportedMediaType`, `rangeNotSatisfiable`, `expectationFailed`, `imATeapot`, `misdirectedRequest`, `unprocessableEntity`, `locked`, `failedDependency`, `tooEarly`, `upgradeRequired`, `preconditionRequired`, `tooManyRequests`, `requestHeaderFieldsTooLarge`, `unavailableForLegalReasons`, `internalServerError` (500), `notImplemented`, `badGateway`, `serviceUnavailable`, `gatewayTimeout` (504).
+
+## How it works
+
+The `HttpContext` constructor copies the helper object's functions onto the instance, so `ctx.notFound` is the same function as `ctx.httpRespond.notFound`. Helper messages are your own text: production error masking does not apply. There are no 1xx helpers: a handler cannot send an informational response.
+
+## Examples
+
+```ts
+// any environment (Bun): helpers end the chain like ctx.json
+import { Sinwan } from "sinwan-engine";
+
+const todos = new Map([["1", "milk"]]);
+const app = await Sinwan.create();
+app.get("/todos/:id", (ctx) => {
+  const todo = todos.get(ctx.params.id ?? "");
+  if (!todo) return ctx.notFound(`Todo ${ctx.params.id} not found`);
+  ctx.ok(todo);
+});
+app.post("/todos", (ctx) => ctx.seeOther("/todos/1"));
+app.delete("/todos/:id", (ctx) => ctx.noContent());
+const found = await app.request("/todos/1");
+const missing = await app.request("/todos/9");
+const created = await app.request("/todos", { method: "POST" });
+const deleted = await app.request("/todos/1", { method: "DELETE" });
+console.log(created.status, created.headers.get("location"), deleted.status, JSON.stringify(await deleted.text())); // 303 http://localhost/todos/1 204 ""
+console.log(found.status, JSON.stringify(await found.json()), missing.status, JSON.stringify(await missing.json())); // 200 {"message":"milk"} 404 {"error":"Todo 9 not found"}
+```
+
+## Pitfalls
+
+- Use `return ctx.notFound(...)` to leave the handler: the chain stops after the handler anyway, but code after the helper still runs.
+- Before 4.0.0: `continue()`, `switchingProtocols()`, `processing()`, `earlyHints()` existed and broke the response; the 3xx helpers took a message and set no `Location`; `noContent()`/`resetContent()`/`notModified()` stored a JSON body.
+
+## Related
+
+- context/llms.http-context.txt — `ctx.json`, `ctx.redirect`

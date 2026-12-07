@@ -5,7 +5,9 @@
  * and Bun WebSocket lifecycle hook wiring.
  *
  * Design:
- *  - Static hook table: Map<path, WSRouteConfig> — O(1) lookup, zero emitter overhead.
+ *  - Route patterns ("/chat", "/rooms/:id", "/live/*") are matched by an
+ *    internal HTTPRouter (static segments before params, decoded params);
+ *    hooks are looked up by the matched pattern stored on the socket.
  *  - Upgrade interception runs before HTTP route resolution. If the upgrade hook
  *    calls ctx.json() / ctx.text(), the upgrade is rejected and a normal HTTP
  *    response is returned. Otherwise server.upgrade() is called and Bun handles 101.
@@ -17,6 +19,7 @@ import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import type { WsContext, WSSData } from "../context/ws-context";
 import type { HttpContext } from "../context/http-context";
 import type { Runtime } from "../runtime";
+import { HTTPRouter, type RouteHandler } from "./http-router";
 
 // ─── Public Types ──────────────────────────────────────────
 
@@ -119,25 +122,55 @@ interface WSRouteEntry {
 
 type BunWSMessage = string | ArrayBuffer | Uint8Array;
 
+/** Upgrade-context state key the matched route's handler writes its entry to (not exported to the socket). */
+const MATCHED_ROUTE_KEY = "_sinwan:ws-route";
+
 // ─── WSRouter ─────────────────────────────────────────────
 
 export class WSRouter {
   public readonly name = "sinwan:ws-router";
 
-  /** Static hook table. Keyed by normalized path. */
+  /** Hook table, keyed by the normalized route pattern. */
   private readonly routes = new Map<string, WSRouteEntry>();
+
+  /** Matches request paths to patterns; a route's handler names its entry. */
+  private readonly matcher = new HTTPRouter();
 
   /** WS server options forwarded to Bun.serve. */
   private wsOptions: WSOptions = {};
 
   /**
    * Register a WebSocket route.
-   * @param path URL path to match for the upgrade request.
+   * @param path URL pattern to match for the upgrade request: a static path,
+   *   `:params` (`/rooms/:id`, read with `ctx.params` / `ws.params`) or a
+   *   trailing `*`. Registering the same pattern twice throws.
    * @param config Lifecycle hooks for this route.
    */
   ws(path: string, config: WSRouteConfig): void {
     const normalized = this.normalizePath(path);
-    this.routes.set(normalized, { path: normalized, config });
+    if (this.routes.has(normalized)) {
+      throw new Error(
+        `[sinwan] Duplicate WebSocket route: "${normalized}" is already registered.`,
+      );
+    }
+    const entry: WSRouteEntry = { path: normalized, config };
+    const nameRoute: RouteHandler = (ctx) => {
+      ctx.set(MATCHED_ROUTE_KEY, entry);
+    };
+    this.matcher.get(normalized, nameRoute);
+    this.routes.set(normalized, entry);
+  }
+
+  /**
+   * Match the request path: sets `ctx.params` and returns the route, or
+   * `undefined` when no WS pattern matches.
+   */
+  private match(ctx: HttpContext, pathname: string): WSRouteEntry | undefined {
+    const found = this.matcher.resolve("GET", pathname);
+    if (!found || found.type !== "match") return undefined;
+    ctx.params = found.params;
+    for (const handler of found.handlers) void handler(ctx);
+    return ctx.getOnce<WSRouteEntry>(MATCHED_ROUTE_KEY);
   }
 
   /**
@@ -170,7 +203,7 @@ export class WSRouter {
       ...this.wsOptions,
 
       open: (ws: ServerWebSocket<WSSData>) => {
-        const entry = routes.get(ws.data.path);
+        const entry = routes.get(ws.data.route);
         this.runWSHook(
           runtime,
           ws,
@@ -182,7 +215,7 @@ export class WSRouter {
       },
 
       message: (ws: ServerWebSocket<WSSData>, message: BunWSMessage) => {
-        const entry = routes.get(ws.data.path);
+        const entry = routes.get(ws.data.route);
         this.runWSHook(
           runtime,
           ws,
@@ -195,7 +228,7 @@ export class WSRouter {
       },
 
       close: (ws: ServerWebSocket<WSSData>, code: number, reason: string) => {
-        const entry = routes.get(ws.data.path);
+        const entry = routes.get(ws.data.route);
         this.runWSHook(
           runtime,
           ws,
@@ -209,7 +242,7 @@ export class WSRouter {
       },
 
       error: (error: Error, ws: ServerWebSocket<WSSData>) => {
-        const entry = routes.get(ws.data.path);
+        const entry = routes.get(ws.data.route);
         this.runWSHook(
           runtime,
           ws,
@@ -222,7 +255,7 @@ export class WSRouter {
       },
 
       drain: (ws: ServerWebSocket<WSSData>) => {
-        const entry = routes.get(ws.data.path);
+        const entry = routes.get(ws.data.route);
         this.runWSHook(
           runtime,
           ws,
@@ -234,7 +267,7 @@ export class WSRouter {
       },
 
       ping: (ws: ServerWebSocket<WSSData>, data: Buffer) => {
-        const entry = routes.get(ws.data.path);
+        const entry = routes.get(ws.data.route);
         this.runWSHook(
           runtime,
           ws,
@@ -247,7 +280,7 @@ export class WSRouter {
       },
 
       pong: (ws: ServerWebSocket<WSSData>, data: Buffer) => {
-        const entry = routes.get(ws.data.path);
+        const entry = routes.get(ws.data.route);
         this.runWSHook(
           runtime,
           ws,
@@ -282,8 +315,9 @@ export class WSRouter {
     if (!server) return false;
 
     const pathname = this.extractPathname(ctx.req.url);
-    const entry = this.routes.get(pathname);
+    const entry = this.match(ctx, pathname);
     if (!entry) return false;
+    const params = ctx.params;
 
     return (async () => {
       // Run optional upgrade hook — it may reject the connection
@@ -299,6 +333,8 @@ export class WSRouter {
       const success = (server as Server<WSSData>).upgrade(ctx.req, {
         data: {
           path: pathname,
+          route: entry.path,
+          params,
           data: userData ?? null,
           state: ctx.exportState(),
         },

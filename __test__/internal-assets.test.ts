@@ -22,7 +22,7 @@ describe("InternalAssets", () => {
       const assets = new InternalAssets();
       expect(assets.has("/favicon.ico")).toBe(true);
       expect(assets.has("/robots.txt")).toBe(true);
-      expect(assets.has("/.well-known/security.txt")).toBe(true);
+      expect(assets.has("/.well-known/security.txt")).toBe(false);
       expect(assets.has("/sitemap.xml")).toBe(false);
       expect(assets.has("/manifest.json")).toBe(false);
     });
@@ -31,7 +31,7 @@ describe("InternalAssets", () => {
       const assets = new InternalAssets({
         favicon: true,
         robots: true,
-        securityTxt: true,
+        securityTxt: "Contact: mailto:sec@test.com\n",
         sitemap: true,
         manifest: true,
       });
@@ -252,17 +252,13 @@ describe("InternalAssets", () => {
       );
     });
 
-    test("security.txt returns content", () => {
+    test("security.txt is not served by default", () => {
       const assets = new InternalAssets();
       const ctx = createMockContext(
         "http://localhost/.well-known/security.txt",
       );
-      assets.handle(ctx);
-      expect(ctx.setRawResponse).toHaveBeenCalledWith(
-        "Contact: mailto:security@example.com\n",
-        200,
-        "text/plain; charset=utf-8",
-      );
+      expect(assets.handle(ctx)).toBe("continue");
+      expect(ctx.setRawResponse).not.toHaveBeenCalled();
     });
 
     test("custom securityTxt content is used", () => {
@@ -458,14 +454,18 @@ describe("InternalAssets", () => {
       expect(result).toBe("continue");
     });
 
-    test("glob pattern with no prefix returns continue", () => {
+    test("a bare * pattern matches every path", () => {
       const assets = new InternalAssets({
         passthrough: ["*"],
       });
       const ctx = createMockContext("http://localhost/anything");
-      const result = assets.handle(ctx);
-      // "*" has no prefix, so matchGlob returns false, so no passthrough
-      expect(result).toBe("continue");
+      expect(assets.handle(ctx)).toBe("passthrough");
+    });
+
+    test("a pattern without * matches exactly", () => {
+      const assets = new InternalAssets({ blockPatterns: ["/admin"] });
+      expect(assets.handle(createMockContext("http://localhost/administrator"))).toBe("continue");
+      expect(assets.handle(createMockContext("http://localhost/admin"))).toBe("handled");
     });
   });
 });

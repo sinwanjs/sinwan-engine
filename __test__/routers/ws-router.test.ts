@@ -39,7 +39,7 @@ function createMockWS(
   state: Record<string, unknown> = {},
 ): ServerWebSocket<WSSData> {
   return {
-    data: { path, data, state },
+    data: { path, route: path, params: {}, data, state },
     send: mock(() => true),
     close: mock(() => {}),
     subscribe: mock(() => {}),

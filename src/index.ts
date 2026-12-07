@@ -138,9 +138,10 @@ export type {
   ErrorPayload,
   Plugin,
   LifecycleEvent,
-  LifecycleState,
+  LifecycleStateName,
   ResponseKind,
   Request,
   SaveFileOptions,
   GRPCCallPayload,
 } from "./types";
+export { LifecycleState } from "./types";

@@ -1,0 +1,57 @@
+# sinwan-engine — modules
+
+> Source: src/modules.ts · Import: sinwan-engine · Types: dist/modules.d.ts
+
+## Purpose
+
+Packaging for features: a **module** bundles routes of one protocol under one name (an `/api/v1` router, a chat socket, a TCP service) and is added with `app.register(...)`; a **plugin** gets the runtime at `app.install(...)` to add listeners or shared services. Both keep `main.ts` short.
+
+## API
+
+- `createPlugin(config: PluginConfig): Plugin` or `createPlugin(name, install)` — `PluginConfig` = `{ name, install(runtime) }`.
+- `SinwanModule` — `{ name, description?, register(app) }`; any object of this shape can be registered.
+- `createHttpModule(config: HTTPModuleConfig): HTTPModule` — `{ prefix?, routes(router: HTTPRouterFluent), description? }`. The `routes` callback gets an `HTTPRouterFluent`: `get | post | put | patch | delete | options | head | query | all(path, ...handlers)`, `use(...middleware)` (applies to the module's routes registered after it), `group(prefix, callback)`, `mount(prefix, router)`, `static(prefix, root)`. `HTTPModule` adds `type: "http"` and `prefix`.
+- `createWSModule({ path, config, description? }): WSModule`, `createTCPModule({ name, config, description? }): TCPModule`, `createUDPModule({ name, config, description? }): UDPModule`, `createGRPCModule({ name, config, description? }): GRPCModule` — register `app.ws` / `app.tcp` / `app.udp` / the gRPC provider's service. Config types: `WSModuleConfig`, `TCPModuleConfig`, `UDPModuleConfig`, `GRPCModuleConfig`.
+
+## How it works
+
+`app.register(httpModule)` passes the app's internal `HTTPRouter`: the module's routes are built in a child router and mounted under `prefix` at that moment, so app middleware registered **before** `register` wraps them (app middleware → module middleware → handlers), and middleware registered after does not.
+
+## Examples
+
+```ts
+// any environment (Bun): an API module with its own middleware and a nested group
+import { Sinwan, createHttpModule, createPlugin } from "sinwan-engine";
+
+const audit: string[] = [];
+const api = createHttpModule({
+  prefix: "/api/v1",
+  routes: (router) => {
+    router.use((ctx) => { ctx.setHeader("X-Api", "v1"); });
+    router.get("/users", (ctx) => ctx.json([{ id: 1 }]));
+    router.group("/admin", (admin) => {
+      admin.get("/stats", (ctx) => ctx.json({ users: 1 }));
+    });
+  },
+});
+const auditPlugin = createPlugin("audit", (runtime) => {
+  runtime.bus.on("request:start", (_ctx, payload) => { audit.push(`${payload.method} ${new URL(payload.url).pathname}`); });
+});
+const app = await Sinwan.create();
+app.install(auditPlugin);
+app.register(api);
+const users = await app.request("/api/v1/users");
+console.log(users.headers.get("x-api"), JSON.stringify(await users.json())); // v1 [{"id":1}]
+console.log(JSON.stringify(await (await app.request("/api/v1/admin/stats")).json()), audit); // {"users":1} [ "GET /api/v1/users", "GET /api/v1/admin/stats" ]
+```
+
+## Pitfalls
+
+- Register modules after the app-level `app.use(...)` they should get; registration order is route order.
+- `createGRPCModule` and `app.grpc` throw `No gRPC provider registered` until sinwan-grpc is set up (context/helpers/llms.grpc-provider.txt).
+- Module names are derived (`http:/api/v1`, `ws:/chat`, …) and not checked for duplicates.
+
+## Related
+
+- llms.sinwan.txt — `register`, `install`
+- routers/llms.http-router.txt — `group`, `mount`, route order

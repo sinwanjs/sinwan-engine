@@ -1,0 +1,46 @@
+# sinwan-engine — middleware/cors
+
+> Source: src/middleware/cors.ts · Import: sinwan-engine (`cors`, `CorsOptions`, `CorsOptionsDelegate`, `OriginOption`, `OriginDelegate`, `StaticOrigin`) · Types: dist/middleware/cors.d.ts
+
+## Purpose
+
+CORS as middleware, with the options of the express `cors` package: allow origins, answer preflight `OPTIONS` requests, expose headers, allow credentials. `app.use(cors({...}))` also answers preflights for paths that have no `OPTIONS` route.
+
+## API
+
+- `cors(options?: CorsOptions | CorsOptionsDelegate): RouteHandler`.
+- `CorsOptions`:
+  - `origin?: OriginOption` (default `"*"`) — `StaticOrigin` (`true`/`"*"` any, `false` off, a string, a string array, a `RegExp`) or an `OriginDelegate` `(origin, cb) => cb(null, allowed)`;
+  - `methods?` (default `GET,HEAD,PUT,PATCH,POST,DELETE,QUERY`), `allowedHeaders?` / `headers?` (default: reflect `Access-Control-Request-Headers`), `exposedHeaders?`, `credentials?`, `maxAge?` (seconds);
+  - `preflightContinue? = false` (let a later handler answer `OPTIONS`), `optionsSuccessStatus? = 204`.
+- `CorsOptionsDelegate` — `(ctx, cb) => cb(null, options)`: options per request.
+- `cors.preflight(options?)` — a handler that always answers as a preflight (for `app.options(path, …)`).
+
+## How it works
+
+For `OPTIONS`, it sets origin, credentials, methods, allowed headers, max age and exposed headers, then responds `204` with no body (unless `preflightContinue`). For other methods it sets origin, credentials and exposed headers and lets the chain continue. An allow-list origin is reflected with `Vary: Origin`; a disallowed one gets no `Access-Control-Allow-Origin`.
+
+## Examples
+
+```ts
+// any environment (Bun): an allow-list with credentials, preflight on an unmatched path
+import { Sinwan, cors } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.use(cors({ origin: ["https://app.example.com"], credentials: true, maxAge: 600 }));
+app.get("/me", (ctx) => ctx.json({ id: 1 }));
+const preflight = await app.request("/me", { method: "OPTIONS", headers: { origin: "https://app.example.com", "access-control-request-headers": "content-type" } });
+console.log(preflight.status, preflight.headers.get("access-control-allow-origin"), preflight.headers.get("access-control-allow-headers"), preflight.headers.get("access-control-max-age")); // 204 https://app.example.com content-type 600
+const evil = await app.request("/me", { headers: { origin: "https://evil.example" } });
+console.log(evil.status, evil.headers.get("access-control-allow-origin"), evil.headers.get("vary")); // 200 null Origin
+```
+
+## Pitfalls
+
+- Register `app.use(cors(...))` before the routes (middleware applies to routes registered after it).
+- `credentials: true` with the default origin `"*"` sends `Access-Control-Allow-Origin: *`, which browsers refuse for credentialed requests: list the origins.
+- CORS is enforced by browsers only; it is not access control on the server.
+
+## Related
+
+- routers/llms.http-router.txt — middleware order, 404/405 with middleware

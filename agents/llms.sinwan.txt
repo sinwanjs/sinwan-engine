@@ -1,0 +1,120 @@
+# sinwan-engine — sinwan
+
+> Source: src/sinwan.ts · Import: sinwan-engine · Types: dist/sinwan.d.ts
+
+## Purpose
+
+`Sinwan` is the application: one instance registers HTTP routes and middleware, WebSocket/TCP/UDP/gRPC routes, plugins and modules, then starts Bun servers. Every protocol shares one event bus (`app.bus`), one lifecycle (`app.lifecycle`), one error handler and one pool of per-request contexts. Bun only.
+
+## API
+
+### Creating
+
+- `Sinwan.create(options?: SinwanOptions): Promise<Sinwan>` — the normal way: builds the app and runs the `init` lifecycle phase. **Use this**: `listen*()` needs the lifecycle past `idle`.
+- `new Sinwan(options?)` — synchronous, no lifecycle; then `await app.lifecycle.init({ options })` yourself.
+- `SinwanOptions`:
+  - `idleTimeout?: number` — Bun's idle timeout for HTTP connections, **in seconds** (0–255);
+  - `maxPoolSize?: number` (default 1000) — contexts kept for reuse per protocol;
+  - `websocket?: WSOptions` (routers/llms.ws-router.txt);
+  - `error?: ErrorHandlerOptions` (llms.error-handler.txt);
+  - `internalAssets?: InternalAssetsOptions` — default assets (favicon, robots) and block patterns (llms.internal-assets.txt); without it no asset is served, but `app.internalAssets.register()` still works.
+
+### Registering
+
+- `app.use(...handlers)` — app-level HTTP middleware. It is copied into every route registered **after** this call (registration order) and runs for unmatched requests before the 404/405.
+- `app.get | post | put | patch | delete | options | head | query | all(path, ...handlers)` — HTTP routes (routers/llms.http-router.txt). Handlers are `(ctx: HttpContext) => void | Promise<void>`; there is no `next()`: the engine runs the next handler when one returns without responding.
+- `app.static(prefix, root)` — serve files under `root` at `prefix/*`.
+- `app.ws(path, config)`, `app.tcp(name, config)`, `app.udp(name, config)`, `app.grpc(name, config)` — protocol routes (routers/*, context/helpers/llms.grpc-provider.txt). `grpc` needs sinwan-grpc.
+- `app.install(...plugins)` — `Plugin` objects `{ name, install(runtime) }` (llms.modules.txt `createPlugin`); `install` runs at once.
+- `app.register(...modules)` — `SinwanModule`s (`createHttpModule`, `createWSModule`, …, llms.modules.txt) or providers such as sinwan-grpc's `sinwanGRPC`.
+
+### Running
+
+- `app.listen(port = 3000, callback?): Promise<Server>` — starts `Bun.serve` (HTTP + WebSocket routes), moves the lifecycle to `ready` (unless a TCP/UDP/gRPC listener already did), then calls `callback({ port, server })`. One HTTP server per app: a second call throws `Already listening` without starting anything.
+- `app.listenTCP(name, options)` (a `TCPSocketListener`, or a `UnixSocketListener` with `unix`), `app.connectTCP(name, options, config)` (routers/llms.tcp-router.txt); `app.listenUDP(name, options)`, `app.connectUDP(name, options)` (routers/llms.udp-router.txt); `app.listenGRPC(options)`, `app.connectGRPC(config)` (sinwan-grpc).
+- `app.request(input, init?, server?): Response | Promise<Response>` — run a request through the app without a server (tests, internal calls). `input` is a path (`"/users/1"`), a URL or a `Request`. Without `server`, `ctx.server` and `ctx.clientIP` are `undefined` and WebSocket routes are not upgraded.
+- `app.stop(closeConnections = false)` — `shutdown` then `destroy` lifecycle phases, stops the HTTP server, TCP listeners, UDP sockets and the gRPC provider.
+
+### Properties
+
+`app.bus` (EventBus, llms.event-bus.txt), `app.lifecycle` (LifecycleManager, llms.lifecycle-manager.txt), `app.internalAssets` (InternalAssets).
+
+## How it works
+
+The constructor wires an `EventBus`, `ErrorHandler`, the four routers, `InternalAssets` and a `Runtime` (llms.runtime.txt). `listen` hands every request to `runtime.fetch`, which takes a pooled `HttpContext`, runs the internal-assets gate, the WebSocket upgrade check and the HTTP router, then builds the `Response` (llms.response.txt). The first `listen*()` call, of any protocol, moves the lifecycle from `init` to `ready`; `stop()` moves it to `destroyed`, so an app cannot be restarted.
+
+## Examples
+
+```ts
+// any environment (Bun): routes, middleware and app.request() without a server
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.use((ctx) => {
+  ctx.setHeader("X-Powered-By", "sinwan");
+});
+app.get("/users/:id", (ctx) => ctx.json({ id: ctx.params.id }));
+app.post("/users", async (ctx) => {
+  const body = await ctx.parseBody<{ name: string }>();
+  ctx.json({ created: body.name }, 201);
+});
+
+const one = await app.request("/users/42");
+console.log(one.status, one.headers.get("x-powered-by"), JSON.stringify(await one.json())); // 200 sinwan {"id":"42"}
+const created = await app.request("/users", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Ana" }) });
+console.log(created.status, JSON.stringify(await created.json())); // 201 {"created":"Ana"}
+const missing = await app.request("/nope");
+console.log(missing.status, JSON.stringify(await missing.json())); // 404 {"error":"Not Found","path":"/nope"}
+```
+
+```ts
+// any environment (Bun): a real server on a free port, stopped at the end
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+app.get("/", (ctx) => ctx.text("hello"));
+const phases: string[] = [];
+app.lifecycle.on("ready", ({ protocol }) => { phases.push(`ready:${protocol}`); });
+app.lifecycle.on("shutdown", () => { phases.push("shutdown"); });
+const server = await app.listen(0);
+const res = await fetch(`http://localhost:${server.port}/`);
+console.log(res.status, await res.text()); // 200 hello
+await app.stop(true);
+console.log(phases, app.lifecycle.getState()); // [ "ready:http", "shutdown" ] destroyed
+```
+
+```ts
+// any environment (Bun): HTTP and TCP in one app, in any order
+import { Sinwan } from "sinwan-engine";
+
+const app = await Sinwan.create();
+const ready: string[] = [];
+app.lifecycle.on("ready", ({ protocol }) => { ready.push(String(protocol)); });
+app.tcp("ping", { data(tcp) { tcp.end("pong"); } });
+app.get("/", (ctx) => ctx.text("http"));
+const tcp = await app.listenTCP("ping", { port: 0 });
+const http = await app.listen(0);
+const second = await app.listen(0).catch((error: Error) => error.message);
+console.log(tcp.port > 0, (await fetch(`http://localhost:${http.port}/`)).status, ready); // true 200 [ "tcp" ]
+console.log(String(second).startsWith("[Sinwan.listen] Already listening")); // true
+await app.stop(true);
+```
+
+## Pitfalls
+
+- `Sinwan.create()`, not `new Sinwan()`, before `listen()`: without `init`, `listen` throws `Call "await Sinwan.create()" first`.
+- `app.use()` applies only to routes registered after it; register middleware first.
+- `idleTimeout` is in **seconds** (max 255): `idleTimeout: 30000` makes `listen` throw.
+- One HTTP server per app; to serve two ports, create two apps.
+- `app.stop()` is final (`destroyed`); create a new app to restart. Nothing listens to `SIGTERM`: write `process.on("SIGTERM", () => void app.stop())`.
+- Plugins get the runtime, not the lifecycle: hook phases with `app.lifecycle.on(...)`.
+- `app.request()` returns `Response | Promise<Response>`; always `await` it.
+- Before 4.0.0: a second `listen()` left its first server running after `app.stop()`; `listen()` after `listenTCP`/`listenUDP`/`listenGRPC` failed with `Cannot transition to "ready" from "ready"`; `listen()` without `create()` started a server before failing; the `idleTimeout` comment said milliseconds.
+
+## Related
+
+- llms.runtime.txt — what happens to each request
+- routers/llms.http-router.txt — paths, params, 404/405
+- context/llms.http-context.txt — `ctx` in HTTP handlers
+- llms.lifecycle-manager.txt — phases
+- llms.modules.txt — plugins and modules
